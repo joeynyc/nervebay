@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.env*
+
+# Screenshots of a real machine; the README uses demo data in docs/ instead
+/*.png
