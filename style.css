@@ -506,7 +506,9 @@ kbd {
   font-size: 12px;
   padding: 6px 8px;
   border-radius: 7px;
-  transition: background 0.15s, color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s;
 }
 .sort:hover {
   background: var(--bg-hover);

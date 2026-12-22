@@ -397,6 +397,13 @@ dialog.install[open] {
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
   font-size: 12.5px;
 }
+.addMode {
+  display: flex;
+}
+.addMode button {
+  flex: 1;
+  justify-content: center;
+}
 .install > svg {
   color: var(--text-muted);
   flex: none;

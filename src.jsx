@@ -117,7 +117,13 @@ function Logo({ a, s = 18 }) {
         aria-hidden="true"
         style={{ width: s, height: s, flex: "none" }}
       >
-        <image href="/icons/claude-color.svg" x="0" y="0" width="18" height="18" />
+        <image
+          href="/icons/claude-color.svg"
+          x="0"
+          y="0"
+          width="18"
+          height="18"
+        />
         <rect
           x="10.5"
           y="11.5"
@@ -168,7 +174,7 @@ async function api(op, args = {}) {
       body: JSON.stringify({ op, ...args }),
     }),
     d = await r.json();
-  if (!r.ok) throw Error(d.error);
+  if (!r.ok) throw Object.assign(Error(d.error), { conflict: d.conflict });
   return d;
 }
 const matches = (f, a) => !a || f.paths.some((p) => p.app === a);
@@ -501,9 +507,7 @@ function MapView({
             <Minus aria-hidden="true" />
           </button>
           <button
-            aria-label={
-              "Reset zoom, currently " + Math.round(zoom * 100) + "%"
-            }
+            aria-label={"Reset zoom, currently " + Math.round(zoom * 100) + "%"}
             title="Reset zoom"
             onClick={reset}
           >
@@ -666,8 +670,7 @@ function Editor({ file: f, close, commit }) {
             ))}
           </details>
         )}
-        {(f.source.includes("/plugins/cache/") ||
-          f.source.includes("/local-agent-mode-sessions/")) && (
+        {f.cached && (
           <aside className="warn">
             Cached plugin file. An update may overwrite changes.
           </aside>
@@ -696,7 +699,9 @@ function Editor({ file: f, close, commit }) {
                 <b>Preview</b>
               )}
               <span />
-              {dirty ? "Unsaved changes" : new Date(f.time).toLocaleDateString()}
+              {dirty
+                ? "Unsaved changes"
+                : new Date(f.time).toLocaleDateString()}
             </div>
             {edit ? (
               <textarea
@@ -907,6 +912,46 @@ function App() {
     notify(m + " · Recovery history updated");
     if (!d.files.some((f) => matches(f, active))) A("");
   }
+  async function undo(b) {
+    const added = { link: "link", copy: "copy" }[b.op];
+    if (
+      !confirm(
+        added
+          ? "Remove this " + added + " and keep the original skill?"
+          : "Restore the previous version of " + b.name + "?",
+      )
+    )
+      return;
+    setRestoring(b.id);
+    try {
+      let d;
+      try {
+        d = await api("restore", { id: b.id });
+      } catch (e) {
+        if (
+          !e.conflict ||
+          !confirm(
+            b.name +
+              " has changed since then. Restore the older version anyway? The current version will be saved in History.",
+          )
+        )
+          throw e;
+        d = await api("restore", { id: b.id, force: true });
+      }
+      commit(
+        d,
+        b.op === "link"
+          ? "Link removed"
+          : b.op === "copy"
+            ? "Copy removed"
+            : "File restored",
+      );
+    } catch (e) {
+      notify(e.conflict ? "Nothing was changed" : e.message);
+    } finally {
+      setRestoring("");
+    }
+  }
   const sharedFor = (a) =>
     files.filter(
       (f) =>
@@ -980,12 +1025,14 @@ function App() {
                 U(false);
               }}
             >
-              {[
-                <Network aria-hidden="true" />,
-                <Rows3 aria-hidden="true" />,
-                <Activity aria-hidden="true" />,
-                <Grid3X3 aria-hidden="true" />,
-              ][i]}
+              {
+                [
+                  <Network aria-hidden="true" />,
+                  <Rows3 aria-hidden="true" />,
+                  <Activity aria-hidden="true" />,
+                  <Grid3X3 aria-hidden="true" />,
+                ][i]
+              }
               {v}
             </button>
           ))}
@@ -1279,10 +1326,7 @@ function App() {
                 );
               })}
               {limit < filtered.length && (
-                <button
-                  className="more border"
-                  onClick={() => P(limit + 100)}
-                >
+                <button className="more border" onClick={() => P(limit + 100)}>
                   Show more ({filtered.length - limit} left)
                 </button>
               )}
@@ -1319,7 +1363,7 @@ function App() {
             ref={histDlg}
             open
             tabIndex={-1}
-            className={hist.length ? "" : "history-empty"}
+            className={hist.items.length || hist.damaged ? "" : "history-empty"}
             aria-modal="true"
             aria-labelledby="history-title"
           >
@@ -1339,44 +1383,36 @@ function App() {
               Restore the newest change first.
             </p>
             <div className="list">
-              {hist.length === 0 && <p>No changes yet.</p>}
-              {hist.map((b) => (
+              {hist.damaged > 0 && (
+                <aside>
+                  {hist.damaged === 1
+                    ? "1 damaged record was skipped. Its files are"
+                    : hist.damaged +
+                      " damaged records were skipped. Their files are"}{" "}
+                  still in ~/.nervebay.
+                </aside>
+              )}
+              {hist.items.length === 0 && <p>No changes yet.</p>}
+              {hist.items.map((b) => (
                 <div className="record" key={b.id}>
-                  {b.op === "link"
-                    ? "Linked"
-                    : b.op === "save"
-                      ? "Edited"
-                      : "Deleted"}{" "}
+                  {
+                    {
+                      link: "Linked",
+                      copy: "Copied",
+                      save: "Edited",
+                      delete: "Deleted",
+                    }[b.op]
+                  }{" "}
                   · {new Date(b.time).toLocaleString()}
                   <p>{b.real}</p>
                   <button
                     className="border"
                     disabled={!!restoring}
-                    onClick={() => {
-                      if (
-                        !confirm(
-                          b.op === "link"
-                            ? "Remove this link and keep the original skill?"
-                            : "Restore the previous version of " + b.name + "?",
-                        )
-                      )
-                        return;
-                      setRestoring(b.id);
-                      api("restore", { id: b.id })
-                        .then((d) =>
-                          commit(
-                            d,
-                            b.op === "link"
-                              ? "Link removed"
-                              : "File restored",
-                          ),
-                        )
-                        .catch((e) => notify(e.message))
-                        .finally(() => setRestoring(""));
-                    }}
+                    onClick={() => undo(b)}
                   >
                     <Undo2 aria-hidden="true" />
-                    {b.op === "link" ? "Undo link" : "Restore"}
+                    {{ link: "Undo link", copy: "Undo copy" }[b.op] ||
+                      "Restore"}
                   </button>
                 </div>
               ))}

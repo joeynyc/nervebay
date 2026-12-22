@@ -1,4 +1,10 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import React, {
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+  useCallback,
+} from "react";
 import {
   Search,
   Plus,
@@ -26,6 +32,9 @@ const group = (fs, key) =>
   Object.values(Object.groupBy(fs, key)).sort((a, b) =>
     a[0].name.localeCompare(b[0].name),
   );
+// Plugin caches can be replaced by updates, so offer lasting copies first.
+const stableFirst = (list) =>
+  list.toSorted((a, b) => Number(a.cached) - Number(b.cached));
 function clip(s, max = 350) {
   if (!s || s.length <= max) return s;
   const cut = s.slice(0, max);
@@ -264,11 +273,7 @@ function Health({
         {groups.map(([label, I, sev, _, g], i) => (
           <button
             key={i}
-            className={[
-              i === mode && "on",
-              sev,
-              g.length === 0 && "is-zero",
-            ]
+            className={[i === mode && "on", sev, g.length === 0 && "is-zero"]
               .filter(Boolean)
               .join(" ")}
             aria-current={i === mode ? "true" : undefined}
@@ -387,7 +392,7 @@ function Matrix({
   const openPlan = (next) => {
     prevFocus.current = document.activeElement;
     setErr("");
-    P(next);
+    P({ ...next, mode: next.f.cached ? "copy" : "link" });
   };
   const closePlan = useCallback(() => {
     setErr("");
@@ -459,7 +464,7 @@ function Matrix({
     B(true);
     setErr("");
     try {
-      const d = await api("link", {
+      const d = await api(plan.mode, {
         id: plan.f.id,
         version: plan.f.version,
         target: plan.app,
@@ -531,7 +536,9 @@ function Matrix({
                 </p>
               </div>
               {linkableRows.slice(0, limit).map((g) => {
-                const choices = g.filter((f) => f.linkable && has(f, app)),
+                const choices = stableFirst(
+                    g.filter((f) => f.linkable && has(f, app)),
+                  ),
                   f = choices[0];
                 return (
                   <button
@@ -593,7 +600,7 @@ function Matrix({
             <span>
               <Check aria-hidden="true" />
               Present <Plus aria-hidden="true" />
-              Link folder <i aria-hidden="true">—</i>Inventory only
+              Add skill <i aria-hidden="true">—</i>Inventory only
             </span>
           </div>
           <div
@@ -639,7 +646,7 @@ function Matrix({
                         const present = g.filter((f) => has(f, a)),
                           choices = present.length
                             ? present
-                            : g.filter((f) => f.linkable);
+                            : stableFirst(g.filter((f) => f.linkable));
                         const label = present.length
                           ? "Open " +
                             g[0].name +
@@ -648,10 +655,11 @@ function Matrix({
                             (present.length > 1
                               ? " (" + present.length + " copies)"
                               : "")
-                          : "Link " + g[0].name + " to " + a;
+                          : "Add " + g[0].name + " to " + a;
                         return (
                           <td key={a}>
-                            {present.length || (targets[a] && choices.length) ? (
+                            {present.length ||
+                            (targets[a] && choices.length) ? (
                               <button
                                 title={label}
                                 aria-label={label}
@@ -746,12 +754,10 @@ function Matrix({
               hidden={plan.choices.length === 1}
               value={plan.f.id}
               aria-label="Source file"
-              onChange={(e) =>
-                P({
-                  ...plan,
-                  f: plan.choices.find((f) => f.id === e.target.value),
-                })
-              }
+              onChange={(e) => {
+                const f = plan.choices.find((f) => f.id === e.target.value);
+                P({ ...plan, f, mode: f.cached ? "copy" : "link" });
+              }}
             >
               {plan.choices.map((f) => (
                 <option key={f.id} value={f.id}>
@@ -766,10 +772,40 @@ function Matrix({
                 <code>
                   {targets[plan.app]}/{plan.f.source.split("/").at(-2)}
                 </code>
+                <div
+                  className="switch addMode"
+                  role="group"
+                  aria-label="How to add it"
+                >
+                  {[
+                    ["link", "Link"],
+                    ["copy", "Copy"],
+                  ].map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      aria-pressed={plan.mode === mode}
+                      className={plan.mode === mode ? "on" : ""}
+                      disabled={busy}
+                      onClick={() => P({ ...plan, mode })}
+                    >
+                      {label}
+                      {(mode === "copy") === !!plan.f.cached &&
+                        " · Recommended"}
+                    </button>
+                  ))}
+                </div>
+                <p>
+                  {plan.mode === "link"
+                    ? "Both apps share one folder. Editing the original changes it for everyone, and deleting it breaks the link."
+                    : plan.app +
+                      " gets its own copy. Later changes to the original won’t reach it."}
+                </p>
                 <aside className="warn">
-                  Both apps will share one folder, including any scripts. Only
-                  add skills you trust. Editing the original changes it for
-                  everyone. Deleting it breaks the link.
+                  {plan.f.cached &&
+                    plan.mode === "link" &&
+                    "This skill belongs to a plugin. A plugin update may remove it and break the link. "}
+                  Only add skills you trust. This includes any scripts in the
+                  folder.
                 </aside>
                 <p>
                   Undo this in History. The app may need a restart or may not
@@ -794,7 +830,11 @@ function Matrix({
               <span />
               {!plan.inspect && (
                 <button className="primary" disabled={busy} onClick={install}>
-                  <Link2 aria-hidden="true" />
+                  {plan.mode === "copy" ? (
+                    <Copy aria-hidden="true" />
+                  ) : (
+                    <Link2 aria-hidden="true" />
+                  )}
                   {busy ? "Adding…" : "Add to " + plan.app}
                 </button>
               )}
@@ -845,9 +885,7 @@ export function Workspace(props) {
               <input
                 type="search"
                 aria-label={
-                  view === 2
-                    ? "Find a file or skill to review"
-                    : "Find a skill"
+                  view === 2 ? "Find a file or skill to review" : "Find a skill"
                 }
                 placeholder="Find a skill…"
                 value={q}

@@ -19,7 +19,11 @@ const browser = await chromium.launch({ channel: "chrome" });
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(4500);
-  page.on("dialog", (d) => d.accept());
+  const dialogs = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    d.accept();
+  });
   await page.goto("http://127.0.0.1:42802");
   await page.waitForSelector(".row");
   const click = (name) =>
@@ -52,7 +56,41 @@ try {
   assert.ok(
     !fs.existsSync(dest + "/welcome") && fs.existsSync(src + "/SKILL.md"),
   );
-  console.log("Install and undo passed");
+  // A plugin's skill defaults to a copy, which can be undone.
+  const plugin =
+    home + "/.claude/plugins/cache/shop/tool/1.0/skills/cachedskill";
+  fs.mkdirSync(plugin, { recursive: true });
+  fs.writeFileSync(
+    plugin + "/SKILL.md",
+    "---\nname: cachedskill\ndescription: sample\n---\nHi",
+  );
+  await click("Rescan");
+  await click("Add skills");
+  await click("OMP");
+  await page.locator(".guided .finding", { hasText: "cachedskill" }).click();
+  await page.getByRole("button", { name: "Copy · Recommended" }).waitFor();
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await click("Add to OMP");
+  await page.locator(".install").waitFor({ state: "hidden" });
+  assert.ok(!fs.lstatSync(dest + "/cachedskill").isSymbolicLink());
+  await click("History");
+  await click("Undo copy");
+  await page.locator(".foreground").waitFor({ state: "hidden" });
+  assert.ok(!fs.existsSync(dest + "/cachedskill"));
+  // An outside change asks before restoring over it.
+  await click("Files");
+  await page.locator(".row", { hasText: "welcome" }).click();
+  await click("Edit file");
+  await page.locator("textarea").fill("Mine");
+  await click("Save changes");
+  await page.locator(".editor").waitFor({ state: "hidden" });
+  fs.writeFileSync(src + "/SKILL.md", "Outside");
+  await click("History");
+  await click("Restore");
+  await page.locator(".foreground").waitFor({ state: "hidden" });
+  assert.ok(fs.readFileSync(src + "/SKILL.md", "utf8").endsWith("Hi"));
+  assert.equal(dialogs.filter((m) => /changed since then/.test(m)).length, 1);
+  console.log("Install, copy, undo and restore passed");
 } finally {
   server.kill();
   await browser.close();

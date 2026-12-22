@@ -64,7 +64,43 @@ function validDir(p) {
     return false;
   }
 }
-function linkSkill(f, target) {
+// Plugin caches are managed by their app, which can replace or remove them.
+const cached = (real) =>
+  /\/plugins\/cache\/|\/local-agent-mode-sessions\//.test(real);
+// Lists a skill folder so we can tell whether a copy was modified. Finder and
+// Python leave files behind on their own, so those don't count as changes.
+function treeHash(dir) {
+  const rows = [];
+  (function visit(folder) {
+    for (const e of fs.readdirSync(folder, { withFileTypes: true })) {
+      if ([".DS_Store", "__pycache__"].includes(e.name)) continue;
+      const file = path.join(folder, e.name),
+        rel = path.relative(dir, file);
+      if (e.isDirectory()) {
+        rows.push([rel, "dir"]);
+        visit(file);
+      } else if (e.isSymbolicLink())
+        rows.push([rel, "link", fs.readlinkSync(file)]);
+      else if (e.isFile())
+        rows.push([rel, "file", digest(fs.readFileSync(file))]);
+      else
+        throw Error("This skill contains a special file and can't be copied");
+    }
+  })(dir);
+  return digest(JSON.stringify(rows.sort((a, b) => (a[0] < b[0] ? -1 : 1))));
+}
+function checkLinksInside(src) {
+  for (const e of fs.readdirSync(src, { recursive: true, withFileTypes: true }))
+    if (e.isSymbolicLink()) {
+      const to = fs.readlinkSync(path.join(e.parentPath, e.name)),
+        full = path.resolve(e.parentPath, to);
+      if (path.isAbsolute(to) || !full.startsWith(src + "/"))
+        throw Error(
+          "This skill points to files outside its folder, so it can't be copied. Link it instead.",
+        );
+    }
+}
+function addSkill(f, target, op) {
   const dir = path.join(home, destinations[target] || "", "skills");
   const src = path.dirname(f.real),
     name = path.basename(src);
@@ -87,25 +123,30 @@ function linkSkill(f, target) {
   )
     throw Error("This source already has a skill with that name");
   const dest = path.join(dir, name);
-  const id = randomUUID();
-  fs.mkdirSync(vault, { recursive: true, mode: 0o700 });
-  fs.symlinkSync(src, dest, "dir");
+  if (fs.lstatSync(dest, { throwIfNoEntry: false }))
+    throw Error(target + ' already has a folder named "' + name + '"');
+  const id = randomUUID(),
+    entry = { id, op, real: dest, src, name: f.name, time: Date.now() };
+  if (op === "link") {
+    fs.symlinkSync(src, dest, "dir");
+    try {
+      saveRecord({ ...entry, ino: fs.lstatSync(dest).ino });
+    } catch (e) {
+      if (fs.readlinkSync(dest) === src) fs.unlinkSync(dest);
+      throw e;
+    }
+    return scan();
+  }
+  checkLinksInside(src);
+  // Copy beside the destination first, so a failure never leaves half a skill.
+  const tmp = path.join(dir, ".nervebay-" + id);
   try {
-    fs.writeFileSync(
-      path.join(vault, id + ".json"),
-      JSON.stringify({
-        id,
-        op: "link",
-        real: dest,
-        src,
-        name: f.name,
-        time: Date.now(),
-        ino: fs.lstatSync(dest).ino,
-      }),
-      { mode: 0o600, flag: "wx" },
-    );
+    fs.cpSync(src, tmp, { recursive: true, verbatimSymlinks: true });
+    saveRecord({ ...entry, tree: treeHash(tmp) });
+    fs.renameSync(tmp, dest);
   } catch (e) {
-    if (fs.readlinkSync(dest) === src) fs.unlinkSync(dest);
+    dropRecord(id);
+    fs.rmSync(tmp, { recursive: true, force: true });
     throw e;
   }
   return scan();
@@ -184,6 +225,7 @@ function scan() {
           ) &&
           !path.basename(path.dirname(real)).startsWith(".") &&
           real.startsWith(home + "/"),
+        cached: cached(real),
         source: short(real),
         description: String(meta.description || ""),
         size: stat.size,
@@ -352,23 +394,82 @@ function scan() {
     warnings,
   };
 }
-function backupList() {
-  return entries(vault)
-    .filter((e) => e.name.endsWith(".json"))
-    .map((e) => JSON.parse(fs.readFileSync(path.join(vault, e.name), "utf8")))
-    .sort((a, b) => b.time - a.time);
+// History lives in the vault. Each change has an <id>.json record, and edits and
+// deletions also keep the original bytes in a file named <id>.
+function validRecord(b, id) {
+  return (
+    b?.id === id &&
+    typeof b.name === "string" &&
+    typeof b.time === "number" &&
+    typeof b.real === "string" &&
+    path.isAbsolute(b.real) &&
+    (b.op === "link" ||
+      b.op === "copy" ||
+      (["save", "delete"].includes(b.op) &&
+        typeof b.mode === "number" &&
+        fs.existsSync(path.join(vault, id))))
+  );
+}
+function history() {
+  const items = [];
+  let damaged = 0;
+  for (const e of entries(vault)) {
+    if (!e.name.endsWith(".json")) continue;
+    try {
+      const b = JSON.parse(fs.readFileSync(path.join(vault, e.name), "utf8"));
+      if (!validRecord(b, e.name.slice(0, -5))) throw Error("Damaged record");
+      items.push(b);
+    } catch {
+      damaged++;
+    }
+  }
+  return { items: items.sort((a, b) => b.time - a.time), damaged };
 }
 function write(real, body, mode) {
   const tmp = real + "." + randomUUID();
-  fs.writeFileSync(tmp, body, { flag: "wx", mode: mode & 0o777 });
-  fs.renameSync(tmp, real);
+  try {
+    fs.writeFileSync(tmp, body, { flag: "wx", mode: mode & 0o777 });
+    fs.renameSync(tmp, real);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
 }
-function action({ op, id, version, body, target }) {
-  if (op === "scan") return scan();
-  if (op === "history") return backupList();
-  if (op === "restore") {
-    const b = backupList().find((x) => x.id === id);
-    if (!b || fs.realpathSync(path.dirname(b.real)) !== path.dirname(b.real))
+function saveRecord(entry, original) {
+  fs.mkdirSync(vault, { recursive: true, mode: 0o700 });
+  if (original !== undefined)
+    write(path.join(vault, entry.id), original, 0o600);
+  write(path.join(vault, entry.id + ".json"), JSON.stringify(entry), 0o600);
+}
+function dropRecord(id) {
+  fs.rmSync(path.join(vault, id + ".json"), { force: true });
+  fs.rmSync(path.join(vault, id), { force: true });
+}
+// Backs up the original, then makes the change. If the change fails, the backup
+// goes too, so History only lists things that happened.
+function withBackup(entry, original, change) {
+  const id = randomUUID();
+  try {
+    saveRecord({ id, time: Date.now(), ...entry }, original);
+    change();
+  } catch (e) {
+    dropRecord(id);
+    throw e;
+  }
+}
+// Recreates a missing folder, but never through a symbolic link.
+function ensureFolder(dir) {
+  let found = dir;
+  while (!fs.lstatSync(found, { throwIfNoEntry: false }))
+    found = path.dirname(found);
+  if (!validDir(found)) throw Error("The original folder has moved");
+  fs.mkdirSync(dir, { recursive: true });
+}
+function restore(id, force) {
+  const b = history().items.find((x) => x.id === id);
+  if (!b) throw Error("This change is no longer in History");
+  if (b.op === "link" || b.op === "copy") {
+    if (!validDir(path.dirname(b.real)))
       throw Error("Original folder unavailable");
     if (b.op === "link") {
       if (
@@ -377,53 +478,77 @@ function action({ op, id, version, body, target }) {
       )
         throw Error("The link has changed");
       fs.unlinkSync(b.real);
-      fs.unlinkSync(path.join(vault, id + ".json"));
-      return scan();
+    } else {
+      if (!validDir(b.real) || treeHash(b.real) !== b.tree)
+        throw Error(
+          "This copy has changed since it was added. Undo newer edits first, or remove " +
+            short(b.real) +
+            " yourself.",
+        );
+      fs.rmSync(b.real, { recursive: true });
     }
-    if (b.op === "delete")
-      fs.copyFileSync(path.join(vault, id), b.real, fs.constants.COPYFILE_EXCL);
-    else {
-      if (digest(fs.readFileSync(b.real)) !== b.after)
-        throw Error("File has changed since this edit");
-      write(b.real, fs.readFileSync(path.join(vault, id)), b.mode);
-    }
-    fs.chmodSync(b.real, b.mode & 0o777);
-    fs.unlinkSync(path.join(vault, id + ".json"));
-    fs.unlinkSync(path.join(vault, id));
+    dropRecord(id);
     return scan();
   }
+  const original = fs.readFileSync(path.join(vault, id)),
+    stat = fs.lstatSync(b.real, { throwIfNoEntry: false });
+  if (stat && !stat.isFile())
+    throw Error("Something else now exists at " + short(b.real));
+  ensureFolder(path.dirname(b.real));
+  const current = stat && fs.readFileSync(b.real);
+  const put = () => {
+    write(b.real, original, b.mode);
+    fs.chmodSync(b.real, b.mode & 0o777);
+  };
+  if (!stat || current.equals(original) || digest(current) === b.after) put();
+  else if (force)
+    withBackup(
+      {
+        op: "save",
+        mode: stat.mode,
+        real: b.real,
+        name: b.name,
+        after: digest(original),
+      },
+      current,
+      put,
+    );
+  else
+    throw Object.assign(Error("This file has changed since then."), {
+      conflict: true,
+    });
+  dropRecord(id);
+  return scan();
+}
+function action({ op, id, version, body, target, force }) {
+  if (op === "scan") return scan();
+  if (op === "history") return history();
+  if (op === "restore") return restore(id, force === true);
   const f = files?.get(id);
   if (!f || fs.realpathSync(f.real) !== f.real)
     throw Error("Rescan to locate this file");
   const old = fs.readFileSync(f.real),
     hash = digest(old);
   if (op === "read") return { body: old.toString(), version: hash };
-  if (op === "link" && hash === version && hash === f.version)
-    return linkSkill(f, target);
+  if (["link", "copy"].includes(op) && hash === version)
+    return addSkill(f, target, op);
   if (hash !== version || !["save", "delete"].includes(op))
     throw Error("File changed on disk. Reopen it before continuing.");
   if (op === "save" && !Buffer.from(old.toString()).equals(old))
     throw Error("Only UTF-8 files can be edited");
   if (op === "save" && typeof body !== "string") throw Error("Missing text");
-  const key = randomUUID(),
-    mode = fs.statSync(f.real).mode;
-  fs.mkdirSync(vault, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(vault, key), old, { mode: 0o600 });
-  fs.writeFileSync(
-    path.join(vault, key + ".json"),
-    JSON.stringify({
-      id: key,
+  const mode = fs.statSync(f.real).mode;
+  withBackup(
+    {
       op,
       mode,
       real: f.real,
       name: f.name,
-      time: Date.now(),
       after: op === "save" ? digest(body) : null,
-    }),
-    { mode: 0o600 },
+    },
+    old,
+    () => (op === "delete" ? fs.unlinkSync(f.real) : write(f.real, body, mode)),
   );
-  if (op === "delete") fs.unlinkSync(f.real);
-  else write(f.real, body, mode);
   return scan();
 }
 const host = "127.0.0.1:" + port;
@@ -473,7 +598,7 @@ http
       );
     } catch (e) {
       res.statusCode = 400;
-      res.end(JSON.stringify({ error: e.message }));
+      res.end(JSON.stringify({ error: e.message, conflict: e.conflict }));
     }
   })
   .listen(port, "127.0.0.1", () => console.log("http://" + host));

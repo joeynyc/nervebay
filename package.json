@@ -1,8 +1,8 @@
 {
   "name": "nervebay",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "private": true,
+  "description": "See, edit and share the instructions and skills your AI apps use.",
   "scripts": {
     "test": "node --test",
     "build": "vite build",

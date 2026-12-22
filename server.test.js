@@ -59,7 +59,7 @@ test("inventory, shared files, conflicting edits, delete and recovery", async (t
   assert.ifError(linked.error);
   assert.equal(linked.files.find((f) => f.id === id).paths.length, 3);
   assert.equal(fs.readFileSync(link + "/helper.txt", "utf8"), "sidecar");
-  const entry = (await call("history"))[0];
+  const entry = (await call("history")).items[0];
   assert.equal(entry.op, "link");
   await call("restore", { id: entry.id });
   assert.equal(fs.existsSync(link), false);
@@ -72,9 +72,159 @@ test("inventory, shared files, conflicting edits, delete and recovery", async (t
   assert.ok((await call("delete", { id, version })).error);
   await call("delete", { id, version: (await call("read", { id })).version });
   assert.equal(fs.existsSync(file), false);
-  const history = await call("history");
+  const { items: history } = await call("history");
   for (const op of ["delete", "save"])
     await call("restore", { id: history.find((b) => b.op === op).id });
   assert.equal(fs.readFileSync(file, "utf8"), "original");
-  assert.equal((await call("history")).length, 0);
+  assert.equal((await call("history")).items.length, 0);
+});
+
+// Starts NerveBay against a throwaway home folder.
+async function start(t, port) {
+  const h = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "nervebay-")),
+  );
+  const skill = (dir, body) => {
+    fs.mkdirSync(path.join(h, dir), { recursive: true });
+    const file = path.join(h, dir, "SKILL.md");
+    fs.writeFileSync(
+      file,
+      body ||
+        "---\nname: " + path.basename(dir) + "\ndescription: x\n---\noriginal",
+    );
+    return file;
+  };
+  fs.mkdirSync(h + "/.omp/agent/skills", { recursive: true });
+  const child = spawn(process.execPath, ["server.js"], {
+    env: { ...process.env, HOME: h, PORT: String(port) },
+  });
+  t.after(() => {
+    child.kill();
+    fs.rmSync(h, { recursive: true, force: true });
+  });
+  await once(child.stdout, "data");
+  const url = "http://127.0.0.1:" + port;
+  const call = async (op, args = {}) =>
+    (
+      await fetch(url + "/api", {
+        method: "POST",
+        headers: { origin: url, "X-Orbit": "1" },
+        body: JSON.stringify({ op, ...args }),
+      })
+    ).json();
+  const find = async (name) =>
+    (await call("scan")).files.find((f) => f.name === name);
+  const ok = async (op, args) => {
+    const r = await call(op, args);
+    assert.ifError(r.error);
+    return r;
+  };
+  return { h, skill, call, find, ok };
+}
+const read = (f) => fs.readFileSync(f, "utf8");
+
+test("restore works after outside changes, and forcing it is undoable", async (t) => {
+  const { skill, call, find, ok } = await start(t, 43830);
+  const file = skill(".claude/skills/a"),
+    original = read(file);
+  const { id, version } = await find("a");
+  await ok("save", { id, version, body: "mine" });
+  fs.writeFileSync(file, "someone else");
+  const edit = (await call("history")).items[0];
+  assert.equal((await call("restore", { id: edit.id })).conflict, true);
+  assert.equal(read(file), "someone else");
+  await ok("restore", { id: edit.id, force: true });
+  assert.equal(read(file), original);
+  const { items } = await call("history");
+  assert.equal(items.length, 1);
+  await ok("restore", { id: items[0].id });
+  assert.equal(read(file), "someone else");
+  assert.equal((await call("history")).items.length, 0);
+});
+
+test("restore recreates a missing folder but not through a link", async (t) => {
+  const { h, skill, call, find, ok } = await start(t, 43831);
+  const file = skill(".claude/skills/a"),
+    dir = path.dirname(file),
+    original = read(file);
+  const { id, version } = await find("a");
+  await ok("delete", { id, version });
+  fs.rmdirSync(dir);
+  const [entry] = (await call("history")).items;
+  fs.symlinkSync(h + "/elsewhere", dir);
+  assert.ok((await call("restore", { id: entry.id })).error);
+  assert.equal(fs.existsSync(h + "/elsewhere"), false);
+  fs.unlinkSync(dir);
+  await ok("restore", { id: entry.id });
+  assert.equal(read(file), original);
+});
+
+test("failed changes leave no history or temporary files", async (t) => {
+  const { h, skill, call, find } = await start(t, 43832);
+  const dir = path.dirname(skill(".claude/skills/a"));
+  const { id, version } = await find("a");
+  fs.chmodSync(dir, 0o555);
+  try {
+    assert.ok((await call("save", { id, version, body: "x" })).error);
+    assert.ok((await call("delete", { id, version })).error);
+  } finally {
+    fs.chmodSync(dir, 0o755);
+  }
+  assert.deepEqual(await call("history"), { items: [], damaged: 0 });
+  assert.deepEqual(fs.readdirSync(h + "/.nervebay"), []);
+  assert.deepEqual(fs.readdirSync(dir), ["SKILL.md"]);
+});
+
+test("damaged history records are skipped and kept on disk", async (t) => {
+  const { h, skill, call, find, ok } = await start(t, 43833);
+  const file = skill(".claude/skills/a"),
+    original = read(file);
+  const { id, version } = await find("a");
+  await ok("save", { id, version, body: "mine" });
+  fs.writeFileSync(h + "/.nervebay/empty.json", "");
+  fs.writeFileSync(h + "/.nervebay/null.json", "null");
+  const { items, damaged } = await call("history");
+  assert.equal(damaged, 2);
+  await ok("restore", { id: items[0].id });
+  assert.equal(read(file), original);
+  assert.ok(fs.existsSync(h + "/.nervebay/empty.json"));
+});
+
+test("cached skills are flagged and copies outlive the cache", async (t) => {
+  const { h, skill, call, find, ok } = await start(t, 43834);
+  const cache = ".claude/plugins/cache/shop/tool/1.0/skills/a";
+  const source = skill(cache);
+  fs.writeFileSync(path.dirname(source) + "/run.sh", "echo hi", {
+    mode: 0o755,
+  });
+  skill(".claude/skills/b");
+  assert.equal((await find("b")).cached, false);
+  const { id, version, cached } = await find("a");
+  assert.equal(cached, true);
+  await ok("copy", { id, version, target: "OMP" });
+  const dest = h + "/.omp/agent/skills/a";
+  assert.equal(fs.lstatSync(dest).isSymbolicLink(), false);
+  assert.ok(fs.statSync(dest + "/run.sh").mode & 0o100);
+  fs.rmSync(h + "/.claude/plugins", { recursive: true });
+  assert.ok(fs.existsSync(dest + "/SKILL.md"));
+  const [entry] = (await call("history")).items;
+  fs.writeFileSync(dest + "/notes.txt", "my work");
+  assert.match((await call("restore", { id: entry.id })).error, /has changed/);
+  assert.equal(read(dest + "/notes.txt"), "my work");
+  fs.unlinkSync(dest + "/notes.txt");
+  await ok("restore", { id: entry.id });
+  assert.deepEqual(fs.readdirSync(h + "/.omp/agent/skills"), []);
+});
+
+test("copy refuses skills that point outside their folder", async (t) => {
+  const { h, skill, call, find } = await start(t, 43835);
+  const file = skill(".claude/skills/a");
+  fs.symlinkSync("../../CLAUDE.md", path.dirname(file) + "/outside.md");
+  const { id, version } = await find("a");
+  assert.match(
+    (await call("copy", { id, version, target: "OMP" })).error,
+    /outside its folder/,
+  );
+  assert.deepEqual(fs.readdirSync(h + "/.omp/agent/skills"), []);
+  assert.equal((await call("history")).items.length, 0);
 });
