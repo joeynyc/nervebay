@@ -71,7 +71,7 @@ test("inventory, shared files, conflicting edits, delete and recovery", async (t
   );
   assert.ok((await call("delete", { id, version })).error);
   await call("delete", { id, version: (await call("read", { id })).version });
-  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(dir), false);
   const { items: history } = await call("history");
   for (const op of ["delete", "save"])
     await call("restore", { id: history.find((b) => b.op === op).id });
@@ -149,7 +149,7 @@ test("restore recreates a missing folder but not through a link", async (t) => {
     original = read(file);
   const { id, version } = await find("a");
   await ok("delete", { id, version });
-  fs.rmdirSync(dir);
+  assert.equal(fs.existsSync(dir), false);
   const [entry] = (await call("history")).items;
   fs.symlinkSync(h + "/elsewhere", dir);
   assert.ok((await call("restore", { id: entry.id })).error);
@@ -227,4 +227,74 @@ test("copy refuses skills that point outside their folder", async (t) => {
   );
   assert.deepEqual(fs.readdirSync(h + "/.omp/agent/skills"), []);
   assert.equal((await call("history")).items.length, 0);
+});
+
+test("deleting a skill removes and restores its whole folder", async (t) => {
+  const { h, skill, call, find, ok } = await start(t, 43836);
+  const dir = path.dirname(skill(".claude/skills/a"));
+  fs.mkdirSync(dir + "/scripts");
+  fs.writeFileSync(dir + "/scripts/run.sh", "echo hi", { mode: 0o755 });
+  const { id, version } = await find("a");
+  assert.equal((await call("read", { id })).folderFiles, 2);
+  await ok("link", { id, version, target: "OMP" });
+  await ok("save", { id, version, body: "---\nname: a\n---\nnew" });
+  const { version: latest } = await call("read", { id });
+  assert.equal((await ok("delete", { id, version: latest })).broken.length, 1);
+  assert.equal(fs.existsSync(dir), false);
+  const { items } = await call("history");
+  const edit = items.find((b) => b.op === "save"),
+    gone = items.find((b) => b.op === "delete");
+  assert.match((await call("restore", { id: edit.id })).error, /deleted later/);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(dir + "/mine.txt", "keep");
+  assert.match(
+    (await call("restore", { id: gone.id })).error,
+    /Move or rename/,
+  );
+  assert.equal(read(dir + "/mine.txt"), "keep");
+  fs.rmSync(dir, { recursive: true });
+  assert.equal((await ok("restore", { id: gone.id })).broken.length, 0);
+  assert.ok(fs.statSync(dir + "/scripts/run.sh").mode & 0o100);
+  assert.ok(read(h + "/.omp/agent/skills/a/SKILL.md").endsWith("new"));
+  await ok("restore", { id: edit.id });
+  assert.ok(read(dir + "/SKILL.md").endsWith("original"));
+});
+
+test("projects and folders of skills only lose SKILL.md", async (t) => {
+  const { h, skill, call, find, ok } = await start(t, 43837);
+  const repo = path.dirname(skill(".claude/skills/repo")),
+    pack = path.dirname(skill(".claude/skills/pack")),
+    project = path.dirname(skill("dev/project"));
+  fs.mkdirSync(repo + "/.git");
+  skill(".claude/skills/pack/inner");
+  fs.writeFileSync(project + "/app.js", "code");
+  fs.symlinkSync(project, h + "/.claude/skills/project");
+  for (const [name, left] of [
+    ["repo", repo + "/.git"],
+    ["pack", pack + "/inner/SKILL.md"],
+    ["project", project + "/app.js"],
+  ]) {
+    const { id, version } = await find(name);
+    assert.equal((await call("read", { id })).folderFiles, 0);
+    await ok("delete", { id, version });
+    assert.ok(fs.existsSync(left));
+  }
+});
+
+test("scans follow skill links without wandering off", async (t) => {
+  const { h, skill, call } = await start(t, 43838);
+  const a = path.dirname(skill(".claude/skills/a"));
+  skill("private/x/secret");
+  fs.symlinkSync(h + "/private", a + "/inside");
+  skill("dev/one");
+  fs.symlinkSync(h + "/dev/one", h + "/.claude/skills/one");
+  skill("repo/skills/writing/two");
+  fs.symlinkSync(h + "/repo", h + "/.claude/skills/pack");
+  skill("deep/1/2/3/4/5/far");
+  fs.symlinkSync(h + "/deep", h + "/.claude/skills/deep");
+  fs.symlinkSync(h, h + "/.claude/skills/home");
+  const { files, warnings } = await call("scan");
+  assert.deepEqual(files.map((f) => f.name).sort(), ["a", "one", "two"]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /home folder/);
 });

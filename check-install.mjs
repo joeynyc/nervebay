@@ -90,6 +90,21 @@ try {
   await page.locator(".foreground").waitFor({ state: "hidden" });
   assert.ok(fs.readFileSync(src + "/SKILL.md", "utf8").endsWith("Hi"));
   assert.equal(dialogs.filter((m) => /changed since then/.test(m)).length, 1);
+  // Deleting a skill takes its folder, and History brings it back.
+  fs.writeFileSync(src + "/run.sh", "echo hi");
+  await click("Rescan");
+  await click("Files");
+  await page.locator(".row", { hasText: "welcome" }).click();
+  await click("Edit file");
+  await click("Delete skill");
+  await page.getByText(/whole skill folder \(2 files\)/).waitFor();
+  await click("Confirm delete");
+  await page.locator(".editor").waitFor({ state: "hidden" });
+  assert.ok(!fs.existsSync(src));
+  await click("History");
+  await click("Restore");
+  await page.locator(".foreground").waitFor({ state: "hidden" });
+  assert.ok(fs.existsSync(src + "/run.sh"));
   console.log("Install, copy, undo and restore passed");
 } finally {
   server.kill();

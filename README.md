@@ -52,7 +52,8 @@ NerveBay recommends **Copy** for skills that come from a plugin, because a plugi
 
 Good to know:
 
-- Deleting a skill removes its `SKILL.md`. Other files in the folder stay.
+- Deleting a skill moves its whole folder, scripts included, into the backup. If the folder is a Git project, holds other skills or sits outside a `skills` directory, only `SKILL.md` is removed.
+- NerveBay follows linked skill folders, but ignores links inside a skill and only looks a few levels into a linked folder.
 - NerveBay checks files on disk. It can't tell whether an app supports a skill or has it turned on.
 - Undo newer changes to a file before older ones.
 

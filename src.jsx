@@ -601,7 +601,11 @@ function Editor({ file: f, close, commit }) {
     try {
       commit(
         await api(op, { id: f.id, version: doc.version, body }),
-        op === "save" ? "Changes saved" : "File deleted",
+        op === "save"
+          ? "Changes saved"
+          : doc.folderFiles
+            ? "Skill deleted"
+            : "File deleted",
       );
     } catch (e) {
       F(e.message);
@@ -770,13 +774,19 @@ function Editor({ file: f, close, commit }) {
             ) : del ? (
               <aside className="danger" role="alert">
                 Delete {f.name} from this Mac?{" "}
-                {shared
-                  ? "This removes the original for " +
+                {doc.folderFiles > 1
+                  ? "This removes the whole skill folder (" +
+                    doc.folderFiles +
+                    " files) from " +
                     owners +
-                    " and can break links."
-                  : "This removes the file from " + owners + "."}{" "}
-                {dirty ? "Unsaved edits will be lost." : ""} You can restore the
-                saved file in History.
+                    "."
+                  : "This removes it from " + owners + "."}{" "}
+                {f.kind === "Skill" && !doc.folderFiles
+                  ? "Only SKILL.md is removed. Other files in the folder stay."
+                  : ""}{" "}
+                {shared ? "Links to it will stop working." : ""}{" "}
+                {dirty ? "Unsaved edits will be lost." : ""} You can restore it
+                in History.
                 <div className="bar">
                   <button onClick={() => D(false)}>Cancel</button>
                   <button
@@ -793,7 +803,7 @@ function Editor({ file: f, close, commit }) {
                 {edit && (
                   <button className="danger" onClick={() => D(true)}>
                     <Trash2 aria-hidden="true" />
-                    Delete file
+                    {doc.folderFiles ? "Delete skill" : "Delete file"}
                   </button>
                 )}
                 <span />

@@ -236,7 +236,9 @@ function scan() {
       warnings.push(short(p) + " " + e.code);
     }
   }
-  function walk(p, app, mode, seen = new Set()) {
+  // Follows linked skill folders, but keeps to skills: links inside a skill are
+  // ignored, and a linked folder is only searched a few levels deep.
+  function walk(p, app, mode, seen = new Set(), depth = Infinity) {
     if (!fs.existsSync(p)) return;
     let real;
     try {
@@ -245,8 +247,15 @@ function scan() {
       return;
     }
     if (seen.has(real)) return;
+    if ((home + "/").startsWith(real === "/" ? real : real + "/")) {
+      warnings.push(short(p) + " points to your home folder and was skipped");
+      return;
+    }
     const next = new Set([...seen, real]);
-    for (const e of entries(p)) {
+    const list = entries(p),
+      insideSkill =
+        mode === "skill" && list.some((e) => /^skill\.md$/i.test(e.name));
+    for (const e of list) {
       if (
         [
           ".git",
@@ -280,18 +289,23 @@ function scan() {
         add(file, app, "Skill");
       else if (mode === "agent" && /\.md$/i.test(e.name))
         add(file, app, "Agent");
-      else if (
-        e.isDirectory() ||
-        (e.isSymbolicLink() &&
-          mode === "skill" &&
-          fs.statSync(file, { throwIfNoEntry: false })?.isDirectory())
+      else if (e.isDirectory()) {
+        if (depth > 0)
+          walk(
+            file,
+            app,
+            mode === "plugin" && e.name === "skills" ? "skill" : mode,
+            next,
+            depth - 1,
+          );
+      } else if (
+        e.isSymbolicLink() &&
+        mode === "skill" &&
+        !insideSkill &&
+        depth > 0 &&
+        fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()
       )
-        walk(
-          file,
-          app,
-          mode === "plugin" && e.name === "skills" ? "skill" : mode,
-          next,
-        );
+        walk(file, app, mode, next, Math.min(depth - 1, 3));
     }
   }
   function root(p, app) {
@@ -457,6 +471,25 @@ function withBackup(entry, original, change) {
     throw e;
   }
 }
+// The folder to remove along with a skill, or null when only SKILL.md should go:
+// folders outside a skills directory, Git projects and folders of more skills.
+function skillFolder(f) {
+  const dir = path.dirname(f.real);
+  return f.linkable &&
+    /\/skills(-cursor)?\//.test(dir) &&
+    validDir(dir) &&
+    !fs.existsSync(path.join(dir, ".git")) &&
+    ![...files.values()].some(
+      (o) => o !== f && o.kind === "Skill" && o.real.startsWith(dir + "/"),
+    )
+    ? dir
+    : null;
+}
+function countFiles(dir) {
+  return fs
+    .readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => !e.isDirectory() && e.name !== ".DS_Store").length;
+}
 // Recreates a missing folder, but never through a symbolic link.
 function ensureFolder(dir) {
   let found = dir;
@@ -490,6 +523,26 @@ function restore(id, force) {
     dropRecord(id);
     return scan();
   }
+  if (b.folder) {
+    if (fs.lstatSync(b.real, { throwIfNoEntry: false }))
+      throw Error(
+        "Something else now exists at " +
+          short(b.real) +
+          ". Move or rename it, then try again.",
+      );
+    ensureFolder(path.dirname(b.real));
+    fs.renameSync(path.join(vault, id), b.real);
+    dropRecord(id);
+    return scan();
+  }
+  if (
+    history().items.some(
+      (x) => x.folder && x.time >= b.time && b.real.startsWith(x.real + "/"),
+    )
+  )
+    throw Error(
+      "This skill was deleted later. Restore the deleted skill first.",
+    );
   const original = fs.readFileSync(path.join(vault, id)),
     stat = fs.lstatSync(b.real, { throwIfNoEntry: false });
   if (stat && !stat.isFile())
@@ -529,7 +582,14 @@ function action({ op, id, version, body, target, force }) {
     throw Error("Rescan to locate this file");
   const old = fs.readFileSync(f.real),
     hash = digest(old);
-  if (op === "read") return { body: old.toString(), version: hash };
+  if (op === "read") {
+    const folder = skillFolder(f);
+    return {
+      body: old.toString(),
+      version: hash,
+      folderFiles: folder ? countFiles(folder) : 0,
+    };
+  }
   if (["link", "copy"].includes(op) && hash === version)
     return addSkill(f, target, op);
   if (hash !== version || !["save", "delete"].includes(op))
@@ -537,7 +597,28 @@ function action({ op, id, version, body, target, force }) {
   if (op === "save" && !Buffer.from(old.toString()).equals(old))
     throw Error("Only UTF-8 files can be edited");
   if (op === "save" && typeof body !== "string") throw Error("Missing text");
-  const mode = fs.statSync(f.real).mode;
+  const mode = fs.statSync(f.real).mode,
+    folder = op === "delete" && skillFolder(f);
+  if (folder) {
+    // Moving the folder into the vault is both the deletion and the backup.
+    const id = randomUUID();
+    try {
+      saveRecord({
+        id,
+        op,
+        folder: true,
+        mode,
+        real: folder,
+        name: f.name,
+        time: Date.now(),
+      });
+      fs.renameSync(folder, path.join(vault, id));
+    } catch (e) {
+      dropRecord(id);
+      throw e;
+    }
+    return scan();
+  }
   withBackup(
     {
       op,
