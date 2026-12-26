@@ -151,17 +151,42 @@ function addSkill(f, target, op) {
   }
   return scan();
 }
-function entries(p) {
+function entries(p, list = () => fs.readdirSync(p, { withFileTypes: true })) {
   try {
-    return fs.readdirSync(p, { withFileTypes: true });
+    return list();
   } catch (e) {
     if (e.code !== "ENOENT") warnings.push(short(p) + " " + e.code);
     return [];
   }
 }
-// Reads one file's place in the list. Without a name of its own, a skill is
-// named after the folder in the first path that led to it.
-function readEntry(real, stat, kind, paths) {
+// What scans read from each file and folder, reused while it is unchanged.
+const memo = new Map();
+let scans = 0;
+function reuse(kind, real, stat, read) {
+  const key = kind + real;
+  let hit = memo.get(key);
+  if (
+    !hit ||
+    hit.ctimeNs !== stat.ctimeNs ||
+    hit.mtimeNs !== stat.mtimeNs ||
+    hit.size !== stat.size ||
+    hit.ino !== stat.ino ||
+    hit.dev !== stat.dev
+  ) {
+    const { size, mtimeNs, ctimeNs, ino, dev } = stat,
+      settled = Date.now() - 2000;
+    hit = { size, mtimeNs, ctimeNs, ino, dev, value: read() };
+    // Another change this soon could leave the same times, so read it again.
+    if (stat.mtimeMs >= settled || stat.ctimeMs >= settled) return hit.value;
+    memo.set(key, hit);
+  }
+  hit.scan = scans;
+  return hit.value;
+}
+// JSON makes a real copy. A slice would keep the whole file in memory.
+const copy = (s) => JSON.parse(JSON.stringify(s));
+// Reads what one file says, whichever path led to it.
+function readEntry(real, stat, kind) {
   const body = fs.readFileSync(real, "utf8");
   let meta = {},
     issue = "";
@@ -183,17 +208,12 @@ function readEntry(real, stat, kind, paths) {
         issue = "Invalid YAML header";
       }
   }
-  const p = paths[0].path;
-  const name =
-    kind === "Skill"
-      ? String(meta.name || path.basename(path.dirname(p)))
-      : path.basename(p);
   return {
     real,
     id: digest(real),
-    name,
+    name: meta.name ? copy(String(meta.name)) : null,
     kind,
-    paths,
+    paths: [],
     issue,
     linkable:
       kind === "Skill" &&
@@ -205,10 +225,21 @@ function readEntry(real, stat, kind, paths) {
       real.startsWith(home + "/"),
     cached: cached(real),
     source: short(real),
-    description: String(meta.description || ""),
+    description: copy(String(meta.description || "")),
     size: stat.size,
     time: stat.mtimeMs,
     version: digest(body),
+  };
+}
+// Without a name of its own, a skill is named after the folder in the first path
+// that led to it.
+function withPaths(entry, paths) {
+  const p = paths[0].path;
+  return {
+    ...entry,
+    name:
+      entry.name ?? path.basename(entry.kind === "Skill" ? path.dirname(p) : p),
+    paths,
   };
 }
 // The last complete scan, or null if it failed.
@@ -226,13 +257,26 @@ function refresh(real) {
   try {
     const stat = f && fs.realpathSync(real) === real && fs.statSync(real);
     if (stat && stat.isFile()) {
-      files.set(f.id, readEntry(real, stat, f.kind, f.paths));
+      files.set(f.id, withPaths(readEntry(real, stat, f.kind), f.paths));
       return listing();
     }
   } catch {}
   return scan();
 }
+const skipped = new Set([
+  ".git",
+  ".staging",
+  ".archive",
+  ".curator_backups",
+  "node_modules",
+  ".venv",
+  "__pycache__",
+  ".trash",
+  ".cache",
+]);
 function scan() {
+  scans++;
+  const found = new Map();
   last = null;
   files = new Map();
   warnings = [];
@@ -243,34 +287,39 @@ function scan() {
       .filter(([, dir]) => validDir(dir))
       .map(([app, dir]) => [app, short(dir)]),
   );
-  function add(p, app, kind) {
+  // Callers pass `real` only when they reached p without a link.
+  function add(p, app, kind, real) {
     try {
-      const real = fs.realpathSync(p),
-        stat = fs.statSync(real);
+      real ??= fs.realpathSync(p);
+      const stat = fs.statSync(real, { bigint: true });
       if (!stat.isFile()) return;
       if (!/\.md$/i.test(real)) {
         warnings.push(short(p) + " points outside Markdown");
         return;
       }
-      const id = digest(real),
-        alias = { app, path: short(p) };
-      if (files.has(id)) {
-        const f = files.get(id);
+      const alias = { app, path: short(p) };
+      let f = found.get(real);
+      if (f) {
         if (!f.paths.some((a) => a.path === alias.path)) f.paths.push(alias);
         return;
       }
-      files.set(id, readEntry(real, stat, kind, [alias]));
+      const entry = reuse(kind, real, stat, () =>
+        readEntry(real, fs.statSync(real), kind),
+      );
+      f = withPaths(entry, [alias]);
+      found.set(real, f);
+      files.set(f.id, f);
     } catch (e) {
       warnings.push(short(p) + " " + e.code);
     }
   }
   // Follows linked skill folders, but keeps to skills: links inside a skill are
   // ignored, and a linked folder is only searched a few levels deep.
-  function walk(p, app, mode, seen = new Set(), depth = Infinity) {
-    if (!fs.existsSync(p)) return;
-    let real;
+  function walk(p, app, mode, seen = new Set(), depth = Infinity, real) {
+    let stat;
     try {
-      real = fs.realpathSync(p);
+      real ??= fs.realpathSync(p);
+      stat = fs.statSync(p, { bigint: true });
     } catch {
       return;
     }
@@ -280,28 +329,34 @@ function scan() {
       return;
     }
     const next = new Set([...seen, real]);
-    const list = entries(p),
+    const list = entries(p, () =>
+        reuse("Folder", real, stat, () =>
+          fs
+            .readdirSync(p, { withFileTypes: true })
+            .filter(
+              (e) =>
+                !skipped.has(e.name) &&
+                (e.isDirectory() ||
+                  e.isSymbolicLink() ||
+                  /\.md$/i.test(e.name)),
+            )
+            .map((e) => ({
+              name: e.name,
+              real: real + "/" + e.name,
+              link: e.isSymbolicLink(),
+              dir: e.isDirectory(),
+            })),
+        ),
+      ),
       insideSkill =
         mode === "skill" && list.some((e) => /^skill\.md$/i.test(e.name));
     for (const e of list) {
-      if (
-        [
-          ".git",
-          ".staging",
-          ".archive",
-          ".curator_backups",
-          "node_modules",
-          ".venv",
-          "__pycache__",
-          ".trash",
-          ".cache",
-        ].includes(e.name)
-      )
-        continue;
-      const file = path.join(p, e.name);
-      if (mode === "skill" && e.isSymbolicLink()) {
+      const file = p === real ? e.real : p + "/" + e.name,
+        inner = e.link ? undefined : e.real;
+      let linked;
+      if (mode === "skill" && e.link) {
         try {
-          fs.statSync(file);
+          linked = fs.statSync(file);
         } catch (err) {
           if (["ENOENT", "ELOOP"].includes(err.code))
             broken.push({
@@ -314,10 +369,10 @@ function scan() {
         }
       }
       if (mode === "skill" && /^skill\.md$/i.test(e.name))
-        add(file, app, "Skill");
+        add(file, app, "Skill", inner);
       else if (mode === "agent" && /\.md$/i.test(e.name))
-        add(file, app, "Agent");
-      else if (e.isDirectory()) {
+        add(file, app, "Agent", inner);
+      else if (e.dir) {
         if (depth > 0)
           walk(
             file,
@@ -325,14 +380,9 @@ function scan() {
             mode === "plugin" && e.name === "skills" ? "skill" : mode,
             next,
             depth - 1,
+            inner,
           );
-      } else if (
-        e.isSymbolicLink() &&
-        mode === "skill" &&
-        !insideSkill &&
-        depth > 0 &&
-        fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()
-      )
+      } else if (linked?.isDirectory() && !insideSkill && depth > 0)
         walk(file, app, mode, next, Math.min(depth - 1, 3));
     }
   }
@@ -429,6 +479,7 @@ function scan() {
   const prime = path.join(home, ".local/share/prime-agent/bin/prime-agent");
   if (fs.existsSync(prime))
     root(path.dirname(fs.realpathSync(prime)), "Prime Agent");
+  for (const [key, hit] of memo) if (hit.scan !== scans) memo.delete(key);
   // Reading History can add to warnings, so keep what this scan found.
   last = { targets, broken, files, warnings: [...warnings] };
   return listing();

@@ -80,7 +80,7 @@ test("inventory, shared files, conflicting edits, delete and recovery", async (t
 });
 
 // Starts NerveBay against a throwaway home folder.
-async function start(t, port) {
+async function start(t, port, setup = "") {
   const h = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), "nervebay-")),
   );
@@ -95,9 +95,17 @@ async function start(t, port) {
     return file;
   };
   fs.mkdirSync(h + "/.omp/agent/skills", { recursive: true });
-  const child = spawn(process.execPath, ["server.js"], {
-    env: { ...process.env, HOME: h, PORT: String(port) },
-  });
+  const child = spawn(
+    process.execPath,
+    [
+      "--import",
+      "data:text/javascript," + encodeURIComponent(setup),
+      "server.js",
+    ],
+    {
+      env: { ...process.env, HOME: h, PORT: String(port) },
+    },
+  );
   t.after(() => {
     child.kill();
     fs.rmSync(h, { recursive: true, force: true });
@@ -297,6 +305,136 @@ test("scans follow skill links without wandering off", async (t) => {
   assert.deepEqual(files.map((f) => f.name).sort(), ["a", "one", "two"]);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /home folder/);
+});
+
+// Files are only remembered some time after they change. A later clock lets them
+// be remembered at once.
+const later = `import fs from "node:fs";
+  const now = Date.now;
+  Date.now = () => now() + 100000;
+  fs.statfsSync = () => ({ type: 0xef53 });`;
+
+test("rescans notice every outside change", async (t) => {
+  const { h, skill, call } = await start(t, 23841, later);
+  const text = (name, word) =>
+    "---\nname: " + name + "\ndescription: " + word + "\n---\n";
+  const edited = skill(".claude/skills/edited", text("edited", "old")),
+    replaced = skill(".claude/skills/replaced", text("replaced", "old")),
+    locked = path.dirname(skill(".claude/skills/pack/locked")),
+    unnamed = path.dirname(skill(".claude/skills/unnamed", "no header"));
+  skill(".agents/agents/both", "---\nname: Both\n---\n");
+  skill("dev/one");
+  skill("dev/two");
+  const link = h + "/.claude/skills/link",
+    both = h + "/.claude/skills/both";
+  fs.symlinkSync(h + "/dev/one", link);
+  const scan = async () => {
+    const { files, warnings } = await call("scan");
+    return {
+      warnings,
+      names: files.map((f) => f.name).sort(),
+      word: (name) => files.find((f) => f.name === name)?.description,
+      kind: files.find((f) => f.source.includes("agents/both")).kind,
+    };
+  };
+  await scan();
+  const first = await scan();
+  assert.deepEqual(first.names, [
+    "SKILL.md",
+    "edited",
+    "locked",
+    "one",
+    "replaced",
+    "unnamed",
+  ]);
+  assert.equal(first.kind, "Agent");
+
+  // Same size and same modified time, written in place and swapped in.
+  const { atime, mtime } = fs.statSync(edited);
+  fs.writeFileSync(edited, text("edited", "new"));
+  fs.utimesSync(edited, atime, mtime);
+  const swap = replaced + ".tmp",
+    before = fs.statSync(replaced);
+  fs.writeFileSync(swap, text("replaced", "new"));
+  fs.utimesSync(swap, before.atime, before.mtime);
+  fs.renameSync(swap, replaced);
+  fs.unlinkSync(link);
+  fs.symlinkSync(h + "/dev/two", link);
+  fs.renameSync(unnamed, unnamed + "2");
+  // Reached as a skill first, the same file is read as a skill.
+  fs.symlinkSync(h + "/.agents/agents/both", both);
+  let now = await scan();
+  assert.equal(now.word("edited"), "new");
+  assert.equal(now.word("replaced"), "new");
+  assert.deepEqual(now.names, [
+    "Both",
+    "edited",
+    "locked",
+    "replaced",
+    "two",
+    "unnamed2",
+  ]);
+  assert.equal(now.kind, "Skill");
+
+  fs.unlinkSync(both);
+  assert.equal((await scan()).kind, "Agent");
+  fs.chmodSync(edited, 0);
+  fs.chmodSync(locked, 0);
+  try {
+    for (let i = 0; i < 2; i++) {
+      now = await scan();
+      assert.deepEqual(now.warnings.sort(), [
+        "~/.claude/skills/edited/SKILL.md EACCES",
+        "~/.claude/skills/pack/locked EACCES",
+      ]);
+      assert.ok(!now.names.includes("edited"));
+      assert.ok(!now.names.includes("locked"));
+    }
+  } finally {
+    fs.chmodSync(edited, 0o644);
+    fs.chmodSync(locked, 0o755);
+  }
+  now = await scan();
+  assert.deepEqual(now.warnings, []);
+  assert.equal(now.word("edited"), "new");
+  assert.ok(now.names.includes("locked"));
+  fs.rmSync(path.dirname(replaced), { recursive: true });
+  assert.ok(!(await scan()).names.includes("replaced"));
+});
+
+test("rescans notice saves, undos and outside edits in any order", async (t) => {
+  const { skill, call, find, ok } = await start(t, 23842, later);
+  const text = (word) => "---\nname: a\ndescription: " + word + "\n---\n";
+  const file = skill(".claude/skills/a", text("one"));
+  const outside = (word) => {
+    const { atime, mtime } = fs.statSync(file);
+    fs.writeFileSync(file, text(word));
+    fs.utimesSync(file, atime, mtime);
+  };
+  const save = async (word) => {
+    const { id } = await find("a"),
+      { version } = await call("read", { id });
+    return ok("save", { id, version, body: text(word) });
+  };
+  const shows = async (word) => {
+    for (let i = 0; i < 2; i++)
+      assert.equal((await find("a")).description, word);
+  };
+  await shows("one");
+  assert.equal((await save("two")).files[0].description, "two");
+  await shows("two");
+  outside("six");
+  await shows("six");
+  await save("ten");
+  outside("old");
+  await shows("old");
+  const [last, first] = (await call("history")).items;
+  await ok("restore", { id: last.id, force: true });
+  await shows("six");
+  outside("two");
+  await shows("two");
+  await ok("restore", { id: first.id });
+  await shows("one");
 });
 
 test("saving and undoing return the same list as a fresh scan", async (t) => {
