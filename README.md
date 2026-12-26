@@ -70,7 +70,7 @@ Good to know:
 | `check.mjs`, `check-v2.mjs`  | Quick browser checks against the copy you have running       |
 | `docs/`                      | README images and the script that makes them                 |
 
-The browser sends every action to one local endpoint, `POST /api`. The server makes the change, rescans and returns the new list.
+The browser sends every action to one local endpoint, `POST /api`. The server makes the change and returns the full list. After an edit, or undoing one, it re-reads only that file. After any other change it rescans everything.
 
 ## Test it
 

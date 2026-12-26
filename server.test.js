@@ -298,3 +298,92 @@ test("scans follow skill links without wandering off", async (t) => {
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /home folder/);
 });
+
+test("saving and undoing return the same list as a fresh scan", async (t) => {
+  const { h, skill, call, find, ok } = await start(t, 23840);
+  const text = (name) => "---\nname: " + name + "\ndescription: y\n---\nnew";
+  const file = skill(".claude/skills/a");
+  // Codex is searched first, so an unnamed skill takes its name from this link.
+  fs.mkdirSync(h + "/.codex/skills", { recursive: true });
+  fs.symlinkSync(path.dirname(file), h + "/.codex/skills/linked");
+  const plain = skill(".claude/skills/b");
+  fs.mkdirSync(h + "/.claude/skills/hard");
+  fs.linkSync(plain, h + "/.claude/skills/hard/SKILL.md");
+  fs.mkdirSync(h + "/.claude/agents");
+  fs.writeFileSync(h + "/.claude/agents/helper.md", "agent");
+  fs.writeFileSync(h + "/.claude/CLAUDE.md", "rules");
+  fs.symlinkSync(h + "/absent", h + "/.claude/skills/broken");
+  fs.symlinkSync(h, h + "/.claude/skills/home");
+
+  const same = async (op, args) => {
+    const result = await ok(op, args);
+    assert.deepEqual(result, await ok("scan"));
+    return result;
+  };
+  const save = async (real, body) => {
+    const source = real.replace(h, "~"),
+      entry = (r) => r.files.find((f) => f.source === source),
+      { id, version } = entry(await ok("scan")),
+      saved = entry(await same("save", { id, version, body }));
+    assert.notEqual(saved.version, version);
+    return saved;
+  };
+  const undo = async (force) =>
+    same("restore", { id: (await call("history")).items[0].id, force });
+
+  assert.equal((await save(file, text("renamed"))).name, "renamed");
+  assert.equal((await save(file, "no header")).name, "linked");
+  assert.match(
+    (await save(file, "---\nname: *missing\n---\n")).issue,
+    /Invalid/,
+  );
+  assert.equal((await save(file, "---\nname: a\n---\n")).description, "");
+  await save(plain, text("b2"));
+  await save(h + "/.claude/skills/hard/SKILL.md", text("hard"));
+  await save(h + "/.claude/agents/helper.md", text("still an agent"));
+  await save(h + "/.claude/CLAUDE.md", "new rules");
+  for (let i = 0; i < 5; i++) await undo();
+  assert.equal((await find("linked")).issue, "Invalid YAML header");
+
+  // The file changed, then went missing, before the undo.
+  fs.writeFileSync(file, text("outside"));
+  await ok("scan");
+  await undo(true);
+  fs.unlinkSync(file);
+  await ok("scan");
+  await undo();
+  assert.ok(await find("outside"));
+
+  // The file can't be read back after the undo.
+  await save(file, text("locked"));
+  const [entry] = (await call("history")).items;
+  fs.writeFileSync(
+    h + "/.nervebay/" + entry.id + ".json",
+    JSON.stringify({ ...entry, mode: 0o100000 }),
+  );
+  await undo();
+  fs.chmodSync(file, 0o644);
+
+  // An unreadable History adds no warnings to the list.
+  const skillB = (await ok("scan")).files.find((f) =>
+    f.source.endsWith("/skills/b/SKILL.md"),
+  );
+  fs.chmodSync(h + "/.nervebay", 0o300);
+  try {
+    await call("history");
+    await same("save", { ...skillB, body: text("last") });
+  } finally {
+    fs.chmodSync(h + "/.nervebay", 0o700);
+  }
+
+  // Adding a skill checks names against what was just saved.
+  const { id, version } = await find("last"),
+    other = await find("b");
+  await ok("link", { id, version, target: "OMP" });
+  const { files } = await ok("save", { ...other, body: text("last") }),
+    saved = files.find((f) => f.id === other.id);
+  assert.match(
+    (await call("link", { ...saved, target: "OMP" })).error,
+    /already has a skill with that name/,
+  );
+});

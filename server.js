@@ -159,7 +159,81 @@ function entries(p) {
     return [];
   }
 }
+// Reads one file's place in the list. Without a name of its own, a skill is
+// named after the folder in the first path that led to it.
+function readEntry(real, stat, kind, paths) {
+  const body = fs.readFileSync(real, "utf8");
+  let meta = {},
+    issue = "";
+  if (kind === "Skill") {
+    const header = body.match(/^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*\r?$/m);
+    if (!header || header.index !== 0)
+      issue = "Missing or unclosed YAML header";
+    else
+      try {
+        meta = parse(header[1], { logLevel: "silent" }) || {};
+        if (typeof meta.name !== "string" || !meta.name.trim())
+          issue = "Missing skill name";
+        else if (
+          typeof meta.description !== "string" ||
+          !meta.description.trim()
+        )
+          issue = "Missing description";
+      } catch {
+        issue = "Invalid YAML header";
+      }
+  }
+  const p = paths[0].path;
+  const name =
+    kind === "Skill"
+      ? String(meta.name || path.basename(path.dirname(p)))
+      : path.basename(p);
+  return {
+    real,
+    id: digest(real),
+    name,
+    kind,
+    paths,
+    issue,
+    linkable:
+      kind === "Skill" &&
+      /^skill\.md$/i.test(path.basename(real)) &&
+      !["skills", "skills-cursor"].includes(
+        path.basename(path.dirname(real)),
+      ) &&
+      !path.basename(path.dirname(real)).startsWith(".") &&
+      real.startsWith(home + "/"),
+    cached: cached(real),
+    source: short(real),
+    description: String(meta.description || ""),
+    size: stat.size,
+    time: stat.mtimeMs,
+    version: digest(body),
+  };
+}
+// The last complete scan, or null if it failed.
+let last;
+function listing() {
+  return {
+    ...last,
+    files: [...last.files.values()].map(({ real, ...f }) => f),
+  };
+}
+// Editing a file changes only its own entry, so the rest of the list is reused.
+// Anything unexpected gets a full scan.
+function refresh(real) {
+  const f = last?.files.get(digest(real));
+  try {
+    const stat = f && fs.realpathSync(real) === real && fs.statSync(real);
+    if (stat && stat.isFile()) {
+      files.set(f.id, readEntry(real, stat, f.kind, f.paths));
+      return listing();
+    }
+  } catch {}
+  return scan();
+}
 function scan() {
+  last = null;
   files = new Map();
   warnings = [];
   broken = [];
@@ -185,53 +259,7 @@ function scan() {
         if (!f.paths.some((a) => a.path === alias.path)) f.paths.push(alias);
         return;
       }
-      const body = fs.readFileSync(real, "utf8");
-      let meta = {},
-        issue = "";
-      if (kind === "Skill") {
-        const header = body.match(/^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*\r?$/m);
-        if (!header || header.index !== 0)
-          issue = "Missing or unclosed YAML header";
-        else
-          try {
-            meta = parse(header[1], { logLevel: "silent" }) || {};
-            if (typeof meta.name !== "string" || !meta.name.trim())
-              issue = "Missing skill name";
-            else if (
-              typeof meta.description !== "string" ||
-              !meta.description.trim()
-            )
-              issue = "Missing description";
-          } catch {
-            issue = "Invalid YAML header";
-          }
-      }
-      const name =
-        kind === "Skill"
-          ? String(meta.name || path.basename(path.dirname(p)))
-          : path.basename(p);
-      files.set(id, {
-        real,
-        id,
-        name,
-        kind,
-        paths: [alias],
-        issue,
-        linkable:
-          kind === "Skill" &&
-          /^skill\.md$/i.test(path.basename(real)) &&
-          !["skills", "skills-cursor"].includes(
-            path.basename(path.dirname(real)),
-          ) &&
-          !path.basename(path.dirname(real)).startsWith(".") &&
-          real.startsWith(home + "/"),
-        cached: cached(real),
-        source: short(real),
-        description: String(meta.description || ""),
-        size: stat.size,
-        time: stat.mtimeMs,
-        version: digest(body),
-      });
+      files.set(id, readEntry(real, stat, kind, [alias]));
     } catch (e) {
       warnings.push(short(p) + " " + e.code);
     }
@@ -401,12 +429,9 @@ function scan() {
   const prime = path.join(home, ".local/share/prime-agent/bin/prime-agent");
   if (fs.existsSync(prime))
     root(path.dirname(fs.realpathSync(prime)), "Prime Agent");
-  return {
-    targets,
-    broken,
-    files: [...files.values()].map(({ real, ...f }) => f),
-    warnings,
-  };
+  // Reading History can add to warnings, so keep what this scan found.
+  last = { targets, broken, files, warnings: [...warnings] };
+  return listing();
 }
 // History lives in the vault. Each change has an <id>.json record, and edits and
 // deletions also keep the original bytes in a file named <id>.
@@ -571,7 +596,7 @@ function restore(id, force) {
       conflict: true,
     });
   dropRecord(id);
-  return scan();
+  return stat ? refresh(b.real) : scan();
 }
 function action({ op, id, version, body, target, force }) {
   if (op === "scan") return scan();
@@ -630,7 +655,7 @@ function action({ op, id, version, body, target, force }) {
     old,
     () => (op === "delete" ? fs.unlinkSync(f.real) : write(f.real, body, mode)),
   );
-  return scan();
+  return op === "save" ? refresh(f.real) : scan();
 }
 const host = "127.0.0.1:" + port;
 http
