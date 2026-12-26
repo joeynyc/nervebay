@@ -64,8 +64,9 @@ Good to know:
 | `server.js`                  | Finds files, makes changes, keeps history and serves the app |
 | `src.jsx`                    | Main app: Files, Map, the editor and History                 |
 | `workspace.jsx`              | Review and Add skills                                        |
+| `linediff.js`                | Finds the changed lines when you compare two files           |
 | `style.css`, `workspace.css` | Styles for those two files                                   |
-| `server.test.js`             | Server tests                                                 |
+| `server.test.js`             | Server and file comparison tests                             |
 | `check-install.mjs`          | Browser test of adding, editing and undoing                  |
 | `check.mjs`, `check-v2.mjs`  | Quick browser checks against the copy you have running       |
 | `docs/`                      | README images and the script that makes them                 |

@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { diffLines } from "diff";
+import { lineDiff } from "./linediff.js";
 test("inventory, shared files, conflicting edits, delete and recovery", async (t) => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-"));
   const dir = h + "/.agents/skills/demo",
@@ -523,5 +525,80 @@ test("saving and undoing return the same list as a fresh scan", async (t) => {
   assert.match(
     (await call("link", { ...saved, target: "OMP" })).error,
     /already has a skill with that name/,
+  );
+});
+
+// Checks that a diff gives back both files, and returns its number of changes.
+function checkDiff(parts, before, after) {
+  const text = (skip) =>
+    parts
+      .filter((p) => !p[skip])
+      .map((p) => p.value)
+      .join("");
+  assert.equal(text("added"), before);
+  assert.equal(text("removed"), after);
+  let changes = 0;
+  for (const p of parts) {
+    assert.equal(p.value.match(/[^\n]*\n|[^\n]+$/g).length, p.count);
+    if (p.added || p.removed) changes += p.count;
+  }
+  return changes;
+}
+
+test("comparing files gives back both files with the fewest changes", () => {
+  let seed = 1;
+  const random = (n) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return (seed >>> 8) % n;
+  };
+  // Mixes repeated, blank and unique lines with every kind of line ending.
+  const file = (size, words) => {
+    let s = "";
+    for (let i = 0; i < size; i++)
+      s +=
+        ["", "w" + random(words), "w" + random(words), "u" + random(1e6)][
+          random(4)
+        ] + ["\n", "\n", "\r\n", "\r"][random(4)];
+    return random(2) ? s : s + "end";
+  };
+  const pairs = [
+    ["", ""],
+    ["same\r\n", "same\r\n"],
+    ["a\n", "a"],
+    ["a\r\n", "a\n"],
+    ["a\rb\n", "a\nb\n"],
+  ];
+  const long = file(200, 20);
+  pairs.push(["", long], [long, ""], [long, long.replaceAll("\r\n", "\n")]);
+  for (let i = 0; i < 300; i++) {
+    const words = 1 + random(60);
+    pairs.push([file(random(200), words), file(random(200), words)]);
+  }
+  for (const [before, after] of pairs)
+    assert.equal(
+      checkDiff(lineDiff(before, after, {}), before, after),
+      checkDiff(diffLines(before, after), before, after),
+    );
+});
+
+test("a rewritten 3,000-line file can still be compared", () => {
+  const file = (word) =>
+    Array.from({ length: 3000 }, (_, i) =>
+      i % 10 ? `${word} ${i}\n` : "\n",
+    ).join("");
+  const before = file("old"),
+    after = file("new");
+  const parts = lineDiff(before, after, { maxEditLength: 5000 });
+  assert.ok(parts);
+  assert.equal(checkDiff(parts, before, after), 5400);
+});
+
+test("comparing still gives up when shared lines need too many moves", () => {
+  const lines = Array.from({ length: 200 }, (_, i) => i + "\n");
+  assert.equal(
+    lineDiff(lines.join(""), lines.toReversed().join(""), {
+      maxEditLength: 100,
+    }),
+    undefined,
   );
 });

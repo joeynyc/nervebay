@@ -20,7 +20,7 @@ import {
   BookOpen,
   Activity,
 } from "lucide-react";
-import { diffLines } from "diff";
+import { lineDiff } from "./linediff.js";
 const has = (f, a) => !a || f.paths.some((p) => p.app === a);
 const norm = (f) => f.name.toLowerCase().trim();
 const search = (f, q) =>
@@ -78,7 +78,7 @@ function Compare({ items, api, open, close }) {
         if (!live) return;
         if (x.version !== a.version || y.version !== b.version)
           throw Error("File changed. Close and rescan.");
-        const result = diffLines(x.body, y.body, {
+        const result = lineDiff(x.body, y.body, {
           maxEditLength: 5000,
           timeout: 400,
         });
