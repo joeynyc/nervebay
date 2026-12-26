@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-const home = fs.mkdtempSync(os.tmpdir() + "/nervebay-test-");
+const home = fs.realpathSync(fs.mkdtempSync(os.tmpdir() + "/nervebay-test-"));
 const src = home + "/.claude/skills/welcome",
   dest = home + "/.omp/agent/skills";
 fs.mkdirSync(src, { recursive: true });
@@ -105,6 +105,37 @@ try {
   await click("Restore");
   await page.locator(".foreground").waitFor({ state: "hidden" });
   assert.ok(fs.existsSync(src + "/run.sh"));
+  // A long History opens short, and older changes can still be restored.
+  const vault = home + "/.nervebay",
+    old = home + "/.claude/skills/old/SKILL.md";
+  for (let i = 0; i < 100; i++) {
+    const id = "old-" + i;
+    fs.writeFileSync(vault + "/" + id, "Version " + i);
+    fs.writeFileSync(
+      vault + "/" + id + ".json",
+      JSON.stringify({
+        id,
+        name: id,
+        time: i,
+        op: "save",
+        mode: 420,
+        real: old,
+      }),
+    );
+  }
+  const more = page.locator(".foreground .more");
+  await click("History");
+  await more.waitFor();
+  assert.equal(await page.locator(".record").count(), 80);
+  await more.click();
+  await more.waitFor({ state: "hidden" });
+  assert.ok(await page.locator(".foreground :focus").count());
+  await page.locator(".record button").last().click();
+  await page.locator(".foreground").waitFor({ state: "hidden" });
+  assert.equal(fs.readFileSync(old, "utf8"), "Version 0");
+  await click("History");
+  await more.waitFor();
+  assert.equal(await page.locator(".record").count(), 80);
   console.log("Install, copy, undo and restore passed");
 } finally {
   server.kill();

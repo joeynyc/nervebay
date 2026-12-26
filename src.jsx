@@ -849,7 +849,8 @@ function App() {
     [msg, N] = state(""),
     [menu, U] = state(false),
     [sort, R] = state("Default"),
-    [limit, P] = state(80);
+    [limit, P] = state(80),
+    [histLimit, setHistLimit] = state(80);
   const { files, warnings } = data,
     input = ref(),
     timer = ref(),
@@ -1051,7 +1052,10 @@ function App() {
           <button
             onClick={() =>
               api("history")
-                .then(H)
+                .then((d) => {
+                  setHistLimit(80);
+                  H(d);
+                })
                 .catch((e) => notify(e.message))
             }
             title="Undo changes in History"
@@ -1403,8 +1407,8 @@ function App() {
                 </aside>
               )}
               {hist.items.length === 0 && <p>No changes yet.</p>}
-              {hist.items.map((b) => (
-                <div className="record" key={b.id}>
+              {hist.items.slice(0, histLimit).map((b) => (
+                <div className="record" key={b.id} tabIndex={-1}>
                   {
                     {
                       link: "Linked",
@@ -1426,6 +1430,19 @@ function App() {
                   </button>
                 </div>
               ))}
+              {histLimit < hist.items.length && (
+                <button
+                  className="more border"
+                  onClick={(e) => {
+                    // The last click removes this button, so keep focus nearby.
+                    if (histLimit + 100 >= hist.items.length)
+                      e.currentTarget.previousElementSibling.focus();
+                    setHistLimit(histLimit + 100);
+                  }}
+                >
+                  Show more ({hist.items.length - histLimit} left)
+                </button>
+              )}
             </div>
           </dialog>
         </div>

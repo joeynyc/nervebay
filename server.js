@@ -524,7 +524,8 @@ function ensureFolder(dir) {
   fs.mkdirSync(dir, { recursive: true });
 }
 function restore(id, force) {
-  const b = history().items.find((x) => x.id === id);
+  const { items } = history(),
+    b = items.find((x) => x.id === id);
   if (!b) throw Error("This change is no longer in History");
   if (b.op === "link" || b.op === "copy") {
     if (!validDir(path.dirname(b.real)))
@@ -561,7 +562,7 @@ function restore(id, force) {
     return scan();
   }
   if (
-    history().items.some(
+    items.some(
       (x) => x.folder && x.time >= b.time && b.real.startsWith(x.real + "/"),
     )
   )
