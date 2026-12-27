@@ -45,7 +45,7 @@ import DOMPurify from "dompurify";
 import { parse as parseYaml } from "yaml";
 import "@fontsource-variable/inter/index.css";
 import "./style.css";
-import { Workspace } from "./workspace.jsx";
+import { Workspace, plural } from "./workspace.jsx";
 import "./workspace.css";
 const info = {
   "Claude Desktop": ["claude-color", "#fdac81"],
@@ -493,7 +493,7 @@ function MapView({
               <Layers3 size={33} aria-hidden="true" />
             )}
             <strong>{files.length}</strong>
-            <small>{focus ? focus : "files"}</small>
+            <small>{focus ? focus : plural(files.length, "file")}</small>
           </button>
         </div>
       </div>
@@ -901,7 +901,9 @@ function App() {
       if (before !== change.current) return;
       // Keep an equal list, so the page doesn't redraw.
       S((old) => (JSON.stringify(old) === JSON.stringify(d) ? old : d));
-      if (files.length) notify("Scan complete · " + d.files.length + " files");
+      const n = d.files.length;
+      if (files.length)
+        notify("Scan complete · " + n + " " + plural(n, "file"));
     } catch (e) {
       setScanErr(e.message);
     } finally {
@@ -997,6 +999,7 @@ function App() {
         f.kind === "Skill" && matches(f, a) && f.paths.some((p) => p.app !== a),
     );
   const scoped = focus ? sharedFor(focus) : files;
+  const shared = files.filter((f) => f.paths.length > 1).length;
   function focusOn(a) {
     focusSet(a);
     select("");
@@ -1150,7 +1153,7 @@ function App() {
             <div className="line">
               <h2>{active || (view ? "Your AI files" : "Files on the map")}</h2>
               <span className="total">
-                {filtered.length} {filtered.length === 1 ? "file" : "files"}
+                {filtered.length} {plural(filtered.length, "file")}
               </span>
             </div>
             <div className="guide">
@@ -1325,7 +1328,9 @@ function App() {
             <div className="list" ref={list}>
               {warnings.length > 0 && (
                 <details>
-                  <summary>{warnings.length} scan warnings</summary>
+                  <summary>
+                    {warnings.length} scan {plural(warnings.length, "warning")}
+                  </summary>
                   {warnings.map((w, i) => (
                     <p key={i}>{w}</p>
                   ))}
@@ -1390,7 +1395,7 @@ function App() {
                   ? "Last scan failed"
                   : "Stored on this Mac"}
               <span>
-                {files.filter((f) => f.paths.length > 1).length} shared files
+                {shared} shared {plural(shared, "file")}
               </span>
             </footer>
           </section>

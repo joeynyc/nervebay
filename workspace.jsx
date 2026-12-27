@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { lineDiff } from "./linediff.js";
 const has = (f, a) => !a || f.paths.some((p) => p.app === a);
+export const plural = (n, one) => (n === 1 ? one : one + "s");
 const norm = (f) => f.name.toLowerCase().trim();
 const search = (f, q) =>
   [f.name, f.source, f.description, ...f.paths.map((p) => p.app + " " + p.path)]
@@ -256,7 +257,8 @@ function Health({
       <div className="checks">
         <div className="meter">
           <Activity aria-hidden="true" />
-          <strong>{scoped.length}</strong> files checked
+          <strong>{scoped.length}</strong> {plural(scoped.length, "file")}{" "}
+          checked
         </div>
         <select
           className="checkSelect"
@@ -295,7 +297,9 @@ function Health({
           <p>{text}</p>
           {warnings.length > 0 && (
             <details>
-              <summary>{warnings.length} scan warnings</summary>
+              <summary>
+                {warnings.length} scan {plural(warnings.length, "warning")}
+              </summary>
               {warnings.join("\n")}
             </details>
           )}
