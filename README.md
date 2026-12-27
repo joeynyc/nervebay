@@ -1,6 +1,6 @@
 # NerveBay
 
-**One place to see, edit and share the instructions and skills your AI apps use.**
+**One place to see, edit and share the instructions and skills your AI apps and agents use.**
 
 AI apps such as Claude Code, Codex, Grok Build, Gemini and Hermes each keep their own Markdown files on your Mac: instructions like `CLAUDE.md` and `AGENTS.md`, and reusable skills in `SKILL.md`. NerveBay finds them and puts them in one dashboard. It runs only on your Mac, needs no account and sends nothing anywhere.
 
