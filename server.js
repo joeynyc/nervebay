@@ -286,7 +286,7 @@ function refresh(real) {
 // first scan runs. The first line rejects a damaged file, another home folder or
 // another version of this format.
 const lastList = path.join(vault, "last-list"),
-  mark = (list) => digest("1 " + home + "\n" + list);
+  mark = (list) => digest("2 " + home + "\n" + list);
 let kept, unsaved;
 function readLast() {
   try {
