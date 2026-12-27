@@ -587,6 +587,30 @@ test("saving and undoing return the same list as a fresh scan", async (t) => {
   );
 });
 
+test("a save after an undo that failed halfway lists what is on disk", async (t) => {
+  const { h, skill, call, ok } = await start(t, 23848);
+  skill(".claude/skills/a");
+  skill(".claude/skills/b");
+  for (const op of ["link", "copy"]) {
+    const { files } = await ok("scan"),
+      a = files.find((f) => f.name === "a"),
+      b = files.find((f) => f.name === "b");
+    await ok(op, { id: a.id, version: a.version, target: "OMP" });
+    const [entry] = (await call("history")).items;
+    // The skill can be removed from OMP, but its record can't be dropped.
+    fs.chmodSync(h + "/.nervebay", 0o500);
+    try {
+      assert.ok((await call("restore", { id: entry.id })).error);
+    } finally {
+      fs.chmodSync(h + "/.nervebay", 0o700);
+    }
+    assert.equal(fs.existsSync(h + "/.omp/agent/skills/a"), false);
+    const body = "---\nname: b\ndescription: " + op + "\n---\n",
+      saved = await ok("save", { id: b.id, version: b.version, body });
+    assert.deepEqual(saved, await ok("scan"));
+  }
+});
+
 // Checks that a diff gives back both files, and returns its number of changes.
 function checkDiff(parts, before, after) {
   const text = (skip) =>

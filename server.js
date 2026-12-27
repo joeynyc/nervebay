@@ -774,6 +774,9 @@ http
         ),
       );
     } catch (e) {
+      // Disk errors have a code. One can leave a change half done, so the next
+      // save can't reuse the last scan. A plain refusal changed nothing.
+      if (e.code) last = null;
       res.statusCode = 400;
       res.end(JSON.stringify({ error: e.message, conflict: e.conflict }));
     }
