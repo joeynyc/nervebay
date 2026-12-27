@@ -26,7 +26,7 @@ To update later, run `git pull`, then `npm ci` and `npm run build`, and start it
 
 ## Which apps it finds
 
-Claude Code, Codex, Gemini, Cursor, Copilot, Cline, OpenCode, OpenClaw, Hermes, OMP, Pi, Goose, Grok, Qwen, Devin, Factory, Antigravity and several others. It also finds the shared `~/.agents` folder that some apps read. You only see the apps that have files on your Mac.
+Claude Code, Codex, Gemini, Grok Build (formerly Cursor), Grok Build CLI, Copilot, Cline, OpenCode, OpenClaw, Hermes, OMP, Pi, Goose, Qwen, Devin, Factory, Antigravity and several others. It also finds the shared `~/.agents` folder that some apps read. You only see the apps that have files on your Mac.
 
 ## What each page does
 
