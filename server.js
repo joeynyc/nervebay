@@ -306,20 +306,20 @@ function scan() {
       .filter(([, dir]) => validDir(dir))
       .map(([app, dir]) => [app, short(dir)]),
   );
-  // Callers pass `real` only when they reached p without a link.
+  // Callers pass `real` only when they already know where p leads.
   function add(p, app, kind, real) {
     try {
       real ??= fs.realpathSync(p);
-      const stat = fs.statSync(real, { bigint: true });
-      if (!stat.isFile()) return;
-      if (!/\.md$/i.test(real)) {
-        warnings.push(short(p) + " points outside Markdown");
-        return;
-      }
       const alias = { app, path: short(p) };
       let f = found.get(real);
       if (f) {
         if (!f.paths.some((a) => a.path === alias.path)) f.paths.push(alias);
+        return;
+      }
+      const stat = fs.statSync(real, { bigint: true });
+      if (!stat.isFile()) return;
+      if (!/\.md$/i.test(real)) {
+        warnings.push(short(p) + " points outside Markdown");
         return;
       }
       const entry = reuse(kind, real, stat, () =>
@@ -332,13 +332,44 @@ function scan() {
       warnings.push(short(p) + " " + e.code);
     }
   }
+  // Many apps can link to one skill, so links and folders are looked up once per
+  // scan. Only targets with no more links or inner ".."s on the way are shared.
+  // Returns undefined for the rest, which are followed one by one.
+  const followed = new Map(),
+    lists = new Map();
+  function follow(e) {
+    try {
+      if (e.to === undefined) {
+        // Kept with the folder's listing: replacing a link changes the folder.
+        const to = fs.readlinkSync(e.real),
+          plain = path.normalize(to) === to && !to.endsWith("/");
+        e.to = plain && path.resolve(path.dirname(e.real), to);
+      }
+      if (e.to && !followed.has(e.to)) {
+        followed.set(e.to);
+        const stat = fs.statSync(e.to);
+        if (fs.realpathSync(e.to) === e.to) followed.set(e.to, stat);
+      }
+    } catch {}
+    return followed.get(e.to);
+  }
   // Follows linked skill folders, but keeps to skills: links inside a skill are
   // ignored, and a linked folder is only searched a few levels deep.
-  function walk(p, app, mode, seen = new Set(), depth = Infinity, real) {
-    let stat;
+  // `at` equals `real` when p surely leads there, so its list can be shared.
+  function walk(
+    p,
+    app,
+    mode,
+    seen = new Set(),
+    depth = Infinity,
+    real,
+    at = p,
+  ) {
+    let stat, list;
     try {
       real ??= fs.realpathSync(p);
-      stat = fs.statSync(p, { bigint: true });
+      list = at === real && lists.get(real);
+      if (!list) stat = fs.statSync(p, { bigint: true });
     } catch {
       return;
     }
@@ -347,9 +378,9 @@ function scan() {
       warnings.push(short(p) + " points to your home folder and was skipped");
       return;
     }
-    const next = new Set([...seen, real]);
-    const list = entries(p, () =>
-        reuse("Folder", real, stat, () =>
+    if (!list)
+      list = entries(p, () => {
+        const read = reuse("Folder", real, stat, () =>
           fs
             .readdirSync(p, { withFileTypes: true })
             .filter(
@@ -365,15 +396,19 @@ function scan() {
               link: e.isSymbolicLink(),
               dir: e.isDirectory(),
             })),
-        ),
-      ),
+        );
+        if (at === real && mode === "skill") lists.set(real, read);
+        return read;
+      });
+    if (!list.length) return;
+    const next = new Set([...seen, real]),
       insideSkill =
         mode === "skill" && list.some((e) => /^skill\.md$/i.test(e.name));
     for (const e of list) {
-      const file = p === real ? e.real : p + "/" + e.name,
-        inner = e.link ? undefined : e.real;
-      let linked;
-      if (mode === "skill" && e.link) {
+      const file = p === real ? e.real : p + "/" + e.name;
+      let linked = mode === "skill" && e.link && at === real && follow(e);
+      const inner = linked ? e.to : e.link ? undefined : e.real;
+      if (mode === "skill" && e.link && !linked) {
         try {
           linked = fs.statSync(file);
         } catch (err) {
@@ -400,9 +435,10 @@ function scan() {
             next,
             depth - 1,
             inner,
+            at === real ? inner : file,
           );
-      } else if (linked?.isDirectory() && !insideSkill && depth > 0)
-        walk(file, app, mode, next, Math.min(depth - 1, 3));
+      } else if (linked && linked.isDirectory() && !insideSkill && depth > 0)
+        walk(file, app, mode, next, Math.min(depth - 1, 3), inner, inner);
     }
   }
   function root(p, app) {

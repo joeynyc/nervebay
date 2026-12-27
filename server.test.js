@@ -628,6 +628,90 @@ function checkDiff(parts, before, after) {
   return changes;
 }
 
+test("a skill linked from many apps follows every change to its links", async (t) => {
+  const apps = [".claude", ".codex", ".cursor", ".gemini", ".qwen"];
+  // Once with files remembered at once, once with the real clock.
+  for (const [port, setup] of [
+    [23845, later],
+    [23846, ""],
+  ]) {
+    const { h, skill, call } = await start(t, port, setup);
+    for (const name of ["one", "two", "x", "deep/in/x"])
+      skill("dev/" + name, "no header");
+    fs.symlinkSync("deep/in", h + "/dev/hop");
+    for (const app of apps)
+      fs.mkdirSync(h + "/" + app + "/skills", { recursive: true });
+    const link = (app, target, name = "it") => {
+      const at = h + "/" + app + "/skills/" + name;
+      fs.rmSync(at, { force: true });
+      fs.symlinkSync(target, at);
+    };
+    // Which real file each app's path leads to.
+    const scan = async () => {
+      const { files, broken, warnings } = await call("scan");
+      return {
+        broken,
+        warnings,
+        paths: Object.fromEntries(
+          files.flatMap((f) => f.paths.map((p) => [p.path, f.source])),
+        ),
+      };
+    };
+    const at = (app, name = "it") => "~/" + app + "/skills/" + name;
+
+    for (const [i, app] of apps.entries())
+      link(app, i % 2 ? h + "/dev/one" : "../../dev/one");
+    for (let i = 0; i < 2; i++)
+      assert.deepEqual(
+        (await scan()).paths,
+        Object.fromEntries(
+          apps.map((app) => [at(app) + "/SKILL.md", "~/dev/one/SKILL.md"]),
+        ),
+      );
+
+    // Moved and moved back faster than files are remembered.
+    for (const name of ["two", "one", "two"]) {
+      link(".codex", "../../dev/" + name);
+      const { paths } = await scan();
+      assert.equal(paths[at(".codex") + "/SKILL.md"], `~/dev/${name}/SKILL.md`);
+      assert.equal(paths[at(".claude") + "/SKILL.md"], "~/dev/one/SKILL.md");
+    }
+
+    // The links stay the same, but what they lead to is gone, then a link.
+    fs.renameSync(h + "/dev/one", h + "/dev/old");
+    let now = await scan();
+    assert.deepEqual(
+      now.broken.map((b) => b.path).sort(),
+      apps.filter((app) => app !== ".codex").map((app) => at(app)),
+    );
+    assert.equal(now.broken[0].target, "../../dev/one");
+    fs.symlinkSync("two", h + "/dev/one");
+    now = await scan();
+    assert.deepEqual(now.broken, []);
+    for (const app of apps)
+      assert.equal(now.paths[at(app) + "/SKILL.md"], "~/dev/two/SKILL.md");
+
+    // "hop/.." is dev/deep on disk, not dev, so it does not lead to dev/x.
+    link(".qwen", "../../dev/hop/../x", "up");
+    link(".qwen", "../../dev/hop", "chain");
+    link(".cursor", ".", "loop");
+    link(".cursor", "loop2", "loop2");
+    await scan();
+    skill("dev/deep/in/y", "no header");
+    now = await scan();
+    for (const name of ["x", "y"])
+      assert.equal(
+        now.paths[`${at(".qwen", "chain")}/${name}/SKILL.md`],
+        `~/dev/deep/in/${name}/SKILL.md`,
+      );
+    assert.deepEqual(now.broken.map((b) => b.path).sort(), [
+      at(".cursor", "loop2"),
+      at(".qwen", "up"),
+    ]);
+    assert.equal(Object.keys(now.paths).length, apps.length + 2);
+  }
+});
+
 test("comparing files gives back both files with the fewest changes", () => {
   let seed = 1;
   const random = (n) => {
