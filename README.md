@@ -47,6 +47,7 @@ NerveBay recommends **Copy** for skills that come from a plugin, because a plugi
 
 - The server listens only on your own machine (`127.0.0.1`) and rejects requests from other websites.
 - Every edit and deletion is backed up first in `~/.nervebay`, and you can undo it from **History**.
+- The last list of files, with their names, descriptions and paths, is also kept in `~/.nervebay`, so the next launch can show it while it scans.
 - If a file changed after your edit, NerveBay asks before restoring over it and backs up the current version.
 - Skills can contain scripts. Only add ones you trust.
 

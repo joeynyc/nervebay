@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 const home = fs.realpathSync(fs.mkdtempSync(os.tmpdir() + "/nervebay-test-"));
 const src = home + "/.claude/skills/welcome",
   dest = home + "/.omp/agent/skills";
@@ -12,9 +13,11 @@ fs.writeFileSync(
   src + "/SKILL.md",
   "---\nname: welcome\ndescription: sample\n---\nHi",
 );
-const server = spawn(process.execPath, ["server.js"], {
-  env: { ...process.env, PORT: "42802", HOME: home },
-});
+const launch = () =>
+  spawn(process.execPath, ["server.js"], {
+    env: { ...process.env, PORT: "42802", HOME: home },
+  });
+let server = launch();
 const browser = await chromium.launch({ channel: "chrome" });
 try {
   const page = await browser.newPage();
@@ -147,6 +150,51 @@ try {
   await click("History");
   await more.waitFor();
   assert.equal(await page.locator(".record").count(), 80);
+  // The next launch shows the last list first, then what is on disk now.
+  await click("Close history");
+  const saved = vault + "/last-list";
+  while (!fs.readFileSync(saved, "utf8").includes("skills/old/"))
+    await page.waitForTimeout(50);
+  server.kill();
+  await once(server, "exit");
+  fs.rmSync(home + "/.claude/skills/old", { recursive: true });
+  fs.mkdirSync(home + "/.claude/skills/fresh");
+  fs.writeFileSync(home + "/.claude/skills/fresh/SKILL.md", "New");
+  server = launch();
+  await once(server.stdout, "data");
+  let release;
+  const held = new Promise((r) => (release = r));
+  await page.route("**/api", async (route) => {
+    if (route.request().postData().includes('"scan"')) await held;
+    await route.continue();
+  });
+  await page.reload();
+  const row = (path) => page.locator(".row", { has: page.getByTitle(path) });
+  await row("~/.claude/skills/old/SKILL.md").waitFor();
+  await page.locator("footer", { hasText: "Scanning…" }).waitFor();
+  const search = page.getByRole("searchbox");
+  await search.fill("SKILL");
+  await row("~/.claude/skills/old/SKILL.md").click();
+  await page.locator(".editor").waitFor();
+  release();
+  await page.getByText(/can't be found/).waitFor();
+  await click("Back");
+  await row("~/.claude/skills/fresh/SKILL.md").waitFor();
+  assert.equal(await row("~/.claude/skills/old/SKILL.md").count(), 0);
+  assert.equal(await search.inputValue(), "SKILL");
+  // If the first scan fails, the old list says so until a scan works.
+  await page.route("**/api", (route) =>
+    route.request().postData().includes('"scan"')
+      ? route.abort()
+      : route.continue(),
+  );
+  await page.reload();
+  await page.getByText(/may be out of date/).waitFor();
+  assert.ok(await page.locator(".row").count());
+  await page.unroute("**/api");
+  await click("Rescan");
+  await page.getByText(/may be out of date/).waitFor({ state: "hidden" });
+  await page.getByText("Stored on this Mac").waitFor();
   console.log("Install, copy, undo and restore passed");
 } finally {
   server.kill();

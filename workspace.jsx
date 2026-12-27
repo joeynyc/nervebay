@@ -359,7 +359,10 @@ function Health({
         })}
       </div>
       {compare && (
-        <Compare {...{ items: compare, api, open, close: closeCompare }} />
+        <Compare
+          items={compare.map((c) => files.find((f) => f.id === c.id) || c)}
+          {...{ api, open, close: closeCompare }}
+        />
       )}
     </div>
   );
@@ -401,8 +404,12 @@ function Matrix({
     if (el && el.isConnected && typeof el.focus === "function") el.focus();
   }, []);
   useEffect(() => {
-    P(null);
+    if (!plan) return;
+    const fresh = (f) => skills.find((s) => s.id === f.id),
+      f = fresh(plan.f);
     setErr("");
+    P(f && { ...plan, f, choices: plan.choices.map(fresh).filter(Boolean) });
+    if (!f) notify(plan.f.name + " was moved or deleted");
   }, [skills]);
   useEffect(() => {
     if (!plan) return;

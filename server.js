@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import fs, { promises as disk } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import http from "node:http";
@@ -280,6 +280,57 @@ function refresh(real) {
     }
   } catch {}
   return scan();
+}
+// The newest list is kept on disk, only to be shown at the next launch while the
+// first scan runs. The first line rejects a damaged file, another home folder or
+// another version of this format.
+const lastList = path.join(vault, "last-list"),
+  mark = (list) => digest("1 " + home + "\n" + list);
+let kept, unsaved;
+function readLast() {
+  try {
+    const text = fs.readFileSync(lastList, "utf8"),
+      list = text.slice(65);
+    if (text.slice(0, 64) === mark(list)) {
+      kept = text.slice(0, 64);
+      return list;
+    }
+  } catch {}
+  return "null";
+}
+// Waits a second, so a burst of changes writes once and never delays a response.
+function keepLast(list) {
+  const waiting = unsaved !== undefined;
+  unsaved = list;
+  if (waiting) return;
+  setTimeout(async () => {
+    const list = unsaved,
+      id = mark(list),
+      tmp = lastList + "." + randomUUID();
+    try {
+      if (id !== kept) {
+        await disk.mkdir(vault, { recursive: true, mode: 0o700 });
+        await disk.writeFile(tmp, id + "\n" + list, { mode: 0o600 });
+        await disk.rename(tmp, lastList);
+        kept = id;
+        // Clear what a killed server left, but not another one's current write.
+        for (const name of await disk.readdir(vault)) {
+          const old = path.join(vault, name);
+          if (
+            name.startsWith("last-list.") &&
+            (await disk.stat(old)).mtimeMs < Date.now() - 60000
+          )
+            await disk.rm(old);
+        }
+      }
+    } catch {
+      // Without it the next launch only waits for its scan.
+      await disk.rm(tmp, { force: true }).catch(() => {});
+    }
+    const newer = unsaved;
+    unsaved = undefined;
+    if (newer !== list) keepLast(newer);
+  }, 1000);
 }
 const skipped = new Set([
   ".git",
@@ -709,9 +760,11 @@ function action({ op, id, version, body, target, force }) {
   if (op === "scan") return scan();
   if (op === "history") return history();
   if (op === "restore") return restore(id, force === true);
-  const f = files?.get(id);
-  if (!f || fs.realpathSync(f.real) !== f.real)
-    throw Error("Rescan to locate this file");
+  // The page may be showing the last list, which is never used to change files.
+  if (!last) scan();
+  const f = files.get(id);
+  if (!f || !fs.existsSync(f.real) || fs.realpathSync(f.real) !== f.real)
+    throw Error("This file can't be found. It may have been moved or deleted.");
   const old = fs.readFileSync(f.real),
     hash = digest(old);
   if (op === "read") {
@@ -788,7 +841,15 @@ http
           if (data.length > 16000000) throw Error("Request too large");
         }
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify(action(JSON.parse(data))));
+        const input = JSON.parse(data);
+        if (input.op === "last") {
+          res.end(readLast());
+          return;
+        }
+        const result = action(input),
+          text = JSON.stringify(result);
+        res.end(text);
+        if (result.files) keepLast(text);
         return;
       }
       const url = req.url === "/" ? "/index.html" : req.url;

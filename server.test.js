@@ -82,10 +82,12 @@ test("inventory, shared files, conflicting edits, delete and recovery", async (t
 });
 
 // Starts NerveBay against a throwaway home folder.
-async function start(t, port, setup = "") {
-  const h = fs.realpathSync(
-    fs.mkdtempSync(path.join(os.tmpdir(), "nervebay-")),
-  );
+async function start(
+  t,
+  port,
+  setup = "",
+  h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nervebay-"))),
+) {
   const skill = (dir, body) => {
     fs.mkdirSync(path.join(h, dir), { recursive: true });
     const file = path.join(h, dir, "SKILL.md");
@@ -129,7 +131,7 @@ async function start(t, port, setup = "") {
     assert.ifError(r.error);
     return r;
   };
-  return { h, skill, call, find, ok };
+  return { h, skill, call, find, ok, child };
 }
 const read = (f) => fs.readFileSync(f, "utf8");
 
@@ -181,7 +183,10 @@ test("failed changes leave no history or temporary files", async (t) => {
     fs.chmodSync(dir, 0o755);
   }
   assert.deepEqual(await call("history"), { items: [], damaged: 0 });
-  assert.deepEqual(fs.readdirSync(h + "/.nervebay"), []);
+  assert.deepEqual(
+    fs.readdirSync(h + "/.nervebay").filter((f) => f !== "last-list"),
+    [],
+  );
   assert.deepEqual(fs.readdirSync(dir), ["SKILL.md"]);
 });
 
@@ -198,6 +203,70 @@ test("damaged history records are skipped and kept on disk", async (t) => {
   await ok("restore", { id: items[0].id });
   assert.equal(read(file), original);
   assert.ok(fs.existsSync(h + "/.nervebay/empty.json"));
+});
+
+test("the last list is shown at launch but never trusted", async (t) => {
+  const one = await start(t, 22001);
+  const { h, skill } = one,
+    saved = h + "/.nervebay/last-list";
+  const text = (name) =>
+    "---\nname: " + name + "\ndescription: x\n---\nPrivate text";
+  for (const name of ["edited", "gone", "pack"])
+    skill(".claude/skills/" + name, text(name));
+  assert.equal(await one.call("last"), null);
+  assert.ok(!fs.existsSync(h + "/.nervebay"));
+  const before = await one.call("scan");
+  while (!fs.existsSync(saved)) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(fs.statSync(saved).mode & 0o777, 0o600);
+  assert.ok(!read(saved).includes("Private text"));
+  assert.deepEqual(await one.call("history"), { items: [], damaged: 0 });
+  one.child.kill();
+  await once(one.child, "exit");
+
+  // Changes made while NerveBay was closed.
+  const edited = skill(".claude/skills/edited", text("changed"));
+  fs.rmSync(h + "/.claude/skills/gone", { recursive: true });
+  const inner = skill(".claude/skills/pack/inner");
+  const old = (name) => before.files.find((f) => f.name === name);
+  const args = (name) => ({ id: old(name).id, version: old(name).version });
+  const two = await start(t, 22002, "", h);
+  assert.deepEqual(await two.call("last"), before);
+  // No scan was asked for, so these must not rely on the last list.
+  await two.ok("delete", args("pack"));
+  assert.ok(fs.existsSync(inner));
+  const save = await two.call("save", { ...args("edited"), body: "mine" });
+  assert.match(save.error, /changed on disk/);
+  assert.equal(read(edited), text("changed"));
+  assert.match((await two.call("read", args("gone"))).error, /can't be found/);
+  while (!read(saved).includes("inner"))
+    await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(await two.call("last"), await two.call("scan"));
+
+  // Anything unexpected on disk counts as no list.
+  const good = read(saved);
+  for (const bad of [
+    "",
+    good.slice(0, 40),
+    good.slice(0, -10),
+    good.replace("inner", "other"),
+    good.slice(65),
+    "null",
+  ]) {
+    fs.writeFileSync(saved, bad);
+    assert.equal(await two.call("last"), null);
+  }
+  fs.rmSync(saved);
+  fs.mkdirSync(saved);
+  assert.equal(await two.call("last"), null);
+  fs.rmdirSync(saved);
+  fs.writeFileSync(saved, good);
+  assert.ok(await two.call("last"));
+  const other = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "nervebay-")),
+  );
+  fs.mkdirSync(other + "/.nervebay");
+  fs.writeFileSync(other + "/.nervebay/last-list", good);
+  assert.equal(await (await start(t, 22003, "", other)).call("last"), null);
 });
 
 test("cached skills are flagged and copies outlive the cache", async (t) => {

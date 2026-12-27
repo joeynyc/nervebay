@@ -871,6 +871,7 @@ function App() {
   const { files, warnings } = data,
     input = ref(),
     timer = ref(),
+    change = ref(0),
     list = ref(),
     histDlg = ref();
   effect(() => {
@@ -893,18 +894,25 @@ function App() {
     L(true);
     setScanErr("");
     try {
-      const d = await api("scan");
-      S(d);
+      const before = change.current,
+        d = await api("scan");
+      // A change made during the scan already returned a newer list.
+      if (before !== change.current) return;
+      // Keep an equal list, so the page doesn't redraw.
+      S((old) => (JSON.stringify(old) === JSON.stringify(d) ? old : d));
       if (files.length) notify("Scan complete · " + d.files.length + " files");
     } catch (e) {
       setScanErr(e.message);
-      notify(e.message);
     } finally {
       L(false);
     }
   }
   effect(() => {
-    scan();
+    // Show the last list at once, then what is on disk now.
+    api("last")
+      .then((d) => d && S(d))
+      .catch(() => {})
+      .then(scan);
   }, []);
   effect(() => {
     function key(e) {
@@ -934,6 +942,8 @@ function App() {
     M(false);
   }
   function commit(d, m) {
+    change.current++;
+    setScanErr("");
     S(d);
     F(null);
     H(null);
@@ -1373,7 +1383,11 @@ function App() {
             </div>
             <footer>
               <i aria-hidden="true" />
-              {loading ? "Scanning…" : "Stored on this Mac"}
+              {loading
+                ? "Scanning…"
+                : scanErr
+                  ? "Last scan failed"
+                  : "Stored on this Mac"}
               <span>
                 {files.filter((f) => f.paths.length > 1).length} shared files
               </span>
@@ -1382,7 +1396,11 @@ function App() {
         </main>
       )}
       {file ? (
-        <Editor file={file} close={() => F(null)} commit={commit} />
+        <Editor
+          file={files.find((f) => f.id === file.id) || file}
+          close={() => F(null)}
+          commit={commit}
+        />
       ) : hist ? (
         <div
           className="shade foreground"
@@ -1464,10 +1482,17 @@ function App() {
           </dialog>
         </div>
       ) : null}
-      {msg && (
+      {msg ? (
         <div className="toast" role="status" aria-live="polite">
           {msg}
         </div>
+      ) : (
+        scanErr && (
+          <div className="toast" role="alert">
+            The last scan failed, so this list may be out of date. Check that
+            NerveBay is running, then choose Rescan. ({scanErr})
+          </div>
+        )
       )}
     </>
   );
