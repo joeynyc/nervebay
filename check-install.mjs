@@ -105,6 +105,17 @@ try {
   await click("Restore");
   await page.locator(".foreground").waitFor({ state: "hidden" });
   assert.ok(fs.existsSync(src + "/run.sh"));
+  // The map is redrawn sharp after a zoom, and its dots still open files.
+  await click("Map");
+  await page.locator(".area").hover({ position: { x: 20, y: 200 } });
+  await page.mouse.wheel(0, -200);
+  await page.waitForFunction(() => {
+    const { transform, willChange } = document.querySelector(".plane").style;
+    return !transform.includes("scale(1)") && !willChange;
+  });
+  await page.locator("[data-dot]").first().click();
+  await page.locator(".editor", { hasText: "cachedskill" }).waitFor();
+  await click("Back");
   // A long History opens short, and older changes can still be restored.
   const vault = home + "/.nervebay",
     old = home + "/.claude/skills/old/SKILL.md";

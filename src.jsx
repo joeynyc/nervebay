@@ -1,4 +1,6 @@
 import React, {
+  memo,
+  useMemo,
   useState as state,
   useEffect as effect,
   useRef as ref,
@@ -188,6 +190,60 @@ const coords = [
   [27, 78],
   [15, 52],
 ];
+// Memoized, so moving the map or showing a tooltip skips every dot.
+const Dots = memo(function Dots({ list, x, y, r, c, scale, T, open }) {
+  return list.map((f, j) => {
+    let angle = j * 2.39996,
+      dist = Math.sqrt(
+        (32 * scale) ** 2 +
+          ((r * r - (32 * scale) ** 2) * (j + 0.5)) / list.length,
+      ),
+      cx = x + Math.cos(angle) * dist,
+      cy = y + Math.sin(angle) * dist,
+      dotOpacity = 0.45 + (j % 5) * 0.13;
+    if (f.kind === "Agent") {
+      const d = 2.9 * scale;
+      return (
+        <polygon
+          key={f.id}
+          data-dot=""
+          points={`${cx},${cy - d} ${cx + d},${cy} ${cx},${cy + d} ${cx - d},${cy}`}
+          fill="#f5d061"
+          fillOpacity={Math.max(0.7, dotOpacity)}
+          style={{
+            cursor: "pointer",
+            stroke: "transparent",
+            strokeWidth: 5,
+            paintOrder: "stroke",
+          }}
+          onPointerEnter={(e) => T([e.clientX, e.clientY, f.name])}
+          onPointerLeave={() => T(null)}
+          onClick={() => {
+            T(null);
+            open(f);
+          }}
+        />
+      );
+    }
+    return (
+      <circle
+        key={f.id}
+        data-dot=""
+        cx={cx}
+        cy={cy}
+        r={(f.kind === "Global" ? 2.45 : 1.2 + (j % 4) * 0.27) * scale}
+        fill={f.kind === "Global" ? "#fff" : c}
+        fillOpacity={dotOpacity}
+        onPointerEnter={(e) => T([e.clientX, e.clientY, f.name])}
+        onPointerLeave={() => T(null)}
+        onClick={() => {
+          T(null);
+          open(f);
+        }}
+      />
+    );
+  });
+});
 function MapView({
   focus,
   focusOn,
@@ -204,7 +260,9 @@ function MapView({
     [tip, T] = state(null),
     [dims, D] = state([900, 700]);
   const area = ref(),
-    drag = ref();
+    drag = ref(),
+    plane = ref(),
+    settle = ref();
   effect(() => {
     let ro = new ResizeObserver(([e]) =>
       D([e.contentRect.width, e.contentRect.height]),
@@ -242,11 +300,15 @@ function MapView({
       G(Math.floor(ordered.indexOf(active) / 8));
   }, [active, apps.join(), focus]);
 
+  const lists = useMemo(
+    () => nodes.map((a) => files.filter((f) => matches(f, a))),
+    [files, nodes.join()],
+  );
   const points = nodes.map((a, i) => ({
     a,
     x: (w * coords[Math.floor((i * 8) / nodes.length)][0]) / 100,
     y: (h * coords[Math.floor((i * 8) / nodes.length)][1]) / 100,
-    list: files.filter((f) => matches(f, a)),
+    list: lists[i],
   }));
   const reset = () => {
     Z(1);
@@ -308,7 +370,14 @@ function MapView({
       <div
         className="area"
         ref={area}
-        onWheel={(e) => change(zoom * Math.exp(-e.deltaY * 0.002))}
+        onWheel={(e) => {
+          // Scale the drawn map while the wheel turns, then redraw it sharp.
+          const { style } = plane.current;
+          style.willChange = "transform";
+          clearTimeout(settle.current);
+          settle.current = setTimeout(() => (style.willChange = ""), 150);
+          change(zoom * Math.exp(-e.deltaY * 0.002));
+        }}
         onPointerDown={(e) => {
           if (!e.target.closest("button,[data-dot]")) {
             drag.current = [e.clientX - offset[0], e.clientY - offset[1]];
@@ -316,13 +385,18 @@ function MapView({
           }
         }}
         onPointerMove={(e) => {
+          // Whole pixels, because a fraction would redraw the map each move.
           if (drag.current)
-            O([e.clientX - drag.current[0], e.clientY - drag.current[1]]);
+            O([
+              Math.round(e.clientX - drag.current[0]),
+              Math.round(e.clientY - drag.current[1]),
+            ]);
         }}
         onLostPointerCapture={() => (drag.current = null)}
       >
         <div
           className="plane"
+          ref={plane}
           style={{
             transform:
               "translate(" +
@@ -380,64 +454,7 @@ function MapView({
                     fill={c}
                     style={{ filter: "drop-shadow(0 0 4px " + c + ")" }}
                   />
-                  {list.map((f, j) => {
-                    let angle = j * 2.39996,
-                      dist = Math.sqrt(
-                        (32 * scale) ** 2 +
-                          ((r * r - (32 * scale) ** 2) * (j + 0.5)) / n,
-                      ),
-                      cx = x + Math.cos(angle) * dist,
-                      cy = y + Math.sin(angle) * dist,
-                      dotOpacity = 0.45 + (j % 5) * 0.13;
-                    if (f.kind === "Agent") {
-                      const d = 2.9 * scale;
-                      return (
-                        <polygon
-                          key={f.id}
-                          data-dot=""
-                          points={`${cx},${cy - d} ${cx + d},${cy} ${cx},${cy + d} ${cx - d},${cy}`}
-                          fill="#f5d061"
-                          opacity={Math.max(0.7, dotOpacity)}
-                          style={{
-                            cursor: "pointer",
-                            stroke: "transparent",
-                            strokeWidth: 5,
-                            paintOrder: "stroke",
-                          }}
-                          onPointerEnter={(e) =>
-                            T([e.clientX, e.clientY, f.name])
-                          }
-                          onPointerLeave={() => T(null)}
-                          onClick={() => {
-                            T(null);
-                            open(f);
-                          }}
-                        />
-                      );
-                    }
-                    return (
-                      <circle
-                        key={f.id}
-                        data-dot=""
-                        cx={cx}
-                        cy={cy}
-                        r={
-                          (f.kind === "Global" ? 2.45 : 1.2 + (j % 4) * 0.27) *
-                          scale
-                        }
-                        fill={f.kind === "Global" ? "#fff" : c}
-                        opacity={dotOpacity}
-                        onPointerEnter={(e) =>
-                          T([e.clientX, e.clientY, f.name])
-                        }
-                        onPointerLeave={() => T(null)}
-                        onClick={() => {
-                          T(null);
-                          open(f);
-                        }}
-                      />
-                    );
-                  })}
+                  <Dots {...{ list, x, y, r, c, scale, T, open }} />
                 </g>
               );
             })}

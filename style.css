@@ -254,6 +254,8 @@ main {
   cursor: grabbing;
 }
 .plane {
+  /* Its own layer, so moving the map or a tooltip does not redraw it all. */
+  backface-visibility: hidden;
   width: 100%;
   height: 100%;
   position: relative;
@@ -265,7 +267,7 @@ main {
 }
 [data-dot]:hover {
   stroke: #fff;
-  opacity: 1;
+  fill-opacity: 1;
 }
 .node,
 .core {
