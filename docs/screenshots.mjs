@@ -34,6 +34,9 @@ skill(".codex/skills/code-review", demo["code-review"], "Check tests first.");
 skill(".codex/skills/debugging", "Track a bug down to its cause.");
 skill(".hermes/skills/brand-voice", demo["brand-voice"]);
 skill(".gemini/skills/research", "Compare sources and summarize them.");
+skill(".cursor/skills/landing-page", "Design and build a landing page.");
+skill(".cursor/skills/write-tests", "Add tests for the code that changed.");
+skill(".cursor/skills/fix-build", "Find out why a build fails and fix it.");
 skill(
   ".claude/plugins/cache/demo/writer/1.0/skills/headline-ideas",
   "Suggest headlines for an article.",
