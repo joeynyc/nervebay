@@ -161,8 +161,25 @@ function entries(p, list = () => fs.readdirSync(p, { withFileTypes: true })) {
 }
 // What scans read from each file and folder, reused while it is unchanged.
 const memo = new Map();
-let scans = 0;
+let scans = 0,
+  disks;
+// Disks whose times show every change: ext4, Btrfs and XFS, or on a Mac the same
+// kind as the startup disk. Network, shared and unknown disks are always re-read.
+const localDisks =
+  process.platform === "darwin"
+    ? [fs.statfsSync("/").type]
+    : [0xef53, 0x9123683e, 0x58465342];
+function localDisk(real, dev) {
+  if (!disks.has(dev))
+    try {
+      disks.set(dev, localDisks.includes(fs.statfsSync(real).type));
+    } catch {
+      disks.set(dev, false);
+    }
+  return disks.get(dev);
+}
 function reuse(kind, real, stat, read) {
+  if (!localDisk(real, stat.dev)) return read();
   const key = kind + real;
   let hit = memo.get(key);
   if (
@@ -174,9 +191,10 @@ function reuse(kind, real, stat, read) {
     hit.dev !== stat.dev
   ) {
     const { size, mtimeNs, ctimeNs, ino, dev } = stat,
-      settled = Date.now() - 2000;
+      settled = Date.now() - 60000;
     hit = { size, mtimeNs, ctimeNs, ino, dev, value: read() };
-    // Another change this soon could leave the same times, so read it again.
+    // Recent files are read again: times can be coarse, and changes made through
+    // mapped memory only show once the system has written them out.
     if (stat.mtimeMs >= settled || stat.ctimeMs >= settled) return hit.value;
     memo.set(key, hit);
   }
@@ -276,6 +294,7 @@ const skipped = new Set([
 ]);
 function scan() {
   scans++;
+  disks = new Map();
   const found = new Map();
   last = null;
   files = new Map();

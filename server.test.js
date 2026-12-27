@@ -404,6 +404,65 @@ test("rescans notice every outside change", async (t) => {
   assert.ok(!(await scan()).names.includes("replaced"));
 });
 
+// Macs number their disk types at startup, so any number will do for one.
+for (const [platform, type, port] of [
+  ["linux", 0xef53, 23843],
+  ["darwin", 26, 23844],
+])
+  test(
+    "rescans only trust local disks and settled files on " + platform,
+    async (t) => {
+      // Every file claims the same size and times. /nas is a network disk, and
+      // /odd can't say what it is.
+      const { h, skill, call } = await start(
+        t,
+        port,
+        `import fs from "node:fs";
+      Object.defineProperty(process, "platform", { value: "${platform}" });
+      const { statSync, readFileSync } = fs;
+      fs.statfsSync = (p) => {
+        if (p.includes("/odd/")) throw Error("ENOSYS");
+        return { type: p.includes("/nas/") ? 0x6969 : ${type} };
+      };
+      fs.statSync = (p, options) => {
+        const stat = statSync(p, options);
+        if (!options?.bigint) return stat;
+        const at = BigInt(readFileSync(process.env.HOME + "/at", "utf8"));
+        stat.mtimeMs = stat.ctimeMs = at;
+        stat.mtimeNs = stat.ctimeNs = at * 1000000n;
+        if (p.includes("/nas/")) stat.dev = -1n;
+        if (p.includes("/odd/")) stat.dev = -2n;
+        return stat;
+      };`,
+      );
+      const text = (word) => "---\nname: a\ndescription: " + word + "\n---\n",
+        dirs = [".claude/skills/local", "nas/skills/a", "odd/skills/a"],
+        skills = dirs.map((dir) => skill(dir, text("one")));
+      for (const disk of ["nas", "odd"])
+        fs.symlinkSync(
+          h + "/" + disk + "/skills",
+          h + "/.claude/skills/" + disk,
+        );
+      const edit = async (word) => {
+        for (const file of skills) fs.writeFileSync(file, text(word));
+        const { files } = await call("scan");
+        return dirs.map(
+          (dir) => files.find((f) => f.source.includes(dir)).description,
+        );
+      };
+      const at = (ms) => fs.writeFileSync(h + "/at", String(Date.now() + ms));
+      at(-3600000);
+      assert.deepEqual(await edit("one"), ["one", "one", "one"]);
+      // The local file shows its old text because nothing says that it changed.
+      assert.deepEqual(await edit("two"), ["one", "two", "two"]);
+      for (const ms of [-30000, 3600000]) {
+        at(ms);
+        assert.deepEqual(await edit("one"), ["one", "one", "one"]);
+        assert.deepEqual(await edit("two"), ["two", "two", "two"]);
+      }
+    },
+  );
+
 test("rescans notice saves, undos and outside edits in any order", async (t) => {
   const { skill, call, find, ok } = await start(t, 23842, later);
   const text = (word) => "---\nname: a\ndescription: " + word + "\n---\n";
