@@ -93,6 +93,51 @@ try {
   await page.locator(".foreground").waitFor({ state: "hidden" });
   assert.ok(fs.readFileSync(src + "/SKILL.md", "utf8").endsWith("Hi"));
   assert.equal(dialogs.filter((m) => /changed since then/.test(m)).length, 1);
+  // Typing during a save changes nothing, so no text is lost when it closes.
+  const box = page.locator("textarea");
+  const saveWhileTyping = async (text, answer) => {
+    let finish;
+    const typed = new Promise((r) => (finish = r));
+    await page.route("**/api", async (route) => {
+      if (route.request().postData().includes('"save"')) {
+        await typed;
+        await answer(route);
+      } else await route.continue();
+    });
+    await box.fill(text);
+    const sent = page.waitForRequest((r) => r.postData()?.includes('"save"'));
+    await click("Save changes");
+    await sent;
+    await box.pressSequentially("LOST");
+    assert.equal(await box.inputValue(), text);
+    finish();
+  };
+  await page.locator(".row", { hasText: "welcome" }).click();
+  await click("Edit file");
+  // After a save that fails or is refused, the text stays and can be edited.
+  const problem = page.locator(".editor [role=alert]");
+  await saveWhileTyping("Kept", (route) => route.abort());
+  await problem.waitFor();
+  await box.pressSequentially("!");
+  assert.equal(await box.inputValue(), "Kept!");
+  assert.ok(fs.readFileSync(src + "/SKILL.md", "utf8").endsWith("Hi"));
+  await page.unroute("**/api");
+  await saveWhileTyping("Saved", (route) => route.continue());
+  await page.locator(".editor").waitFor({ state: "hidden" });
+  assert.equal(fs.readFileSync(src + "/SKILL.md", "utf8"), "Saved");
+  await page.unroute("**/api");
+  await page.locator(".row", { hasText: "welcome" }).click();
+  await click("Edit file");
+  await saveWhileTyping("Refused", (route) => {
+    fs.writeFileSync(src + "/SKILL.md", "Outside");
+    return route.continue();
+  });
+  await problem.filter({ hasText: "changed on disk" }).waitFor();
+  await box.pressSequentially("!");
+  assert.equal(await box.inputValue(), "Refused!");
+  assert.equal(fs.readFileSync(src + "/SKILL.md", "utf8"), "Outside");
+  await page.unroute("**/api");
+  await click("Back");
   // Deleting a skill takes its folder, and History brings it back.
   fs.writeFileSync(src + "/run.sh", "echo hi");
   await click("Rescan");

@@ -728,6 +728,7 @@ function Editor({ file: f, close, commit }) {
               <textarea
                 autoFocus
                 spellCheck="false"
+                readOnly={busy}
                 value={body}
                 onChange={(e) => {
                   B(e.target.value);
